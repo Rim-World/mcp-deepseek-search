@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+### Changed
+
+- **许可改回 MIT**：`pyproject.toml` 恢复为 `license = "MIT"` 与 `license-files = ["LICENSE"]`，完整保留上游 `weigu77/deepseek-scout-mcp` 的原始 `LICENSE` 文件，fork 新增内容同步按 MIT 提供。
+- **默认输出统一为单文本通道**：`deepseek_search` 与 `deepseek_image_search` 的 `compact` 模式不再附带与 Markdown 信息量不同的 `structuredContent`，与 `deepseek_fetch` 及主流商业搜索 MCP 一致，消除 DSH 与 Claude Code 等不同宿主对默认结果的视图分裂；需要机器可读 JSON 时统一使用 `response_format="raw"`。
+- **限流放宽并与官方端点一致**：移除硬编码的全局「每分钟 100 次」限流，改为单进程按端点 1 秒滑动窗口独立限速——Search（`deepseek_search` 与 `deepseek_image_search` 共用）`100 QPS`、Fetch（`deepseek_fetch`）`25 QPS`，继续保留最多 8 个在途 HTTP 请求保护。
+- **明确以图搜图调用边界**：更新 `deepseek_image_search` 与 `ImageInput` 的 Schema 描述，明确聊天场景优先使用公开 `image.url`、`image.base64` 面向程序化或宿主编码调用方（切勿在聊天中手工编码），本地路径错误提示同时说明不支持本机文件路径。
+- **精简 README**：大幅精简 `README.md` 中的防御性长段落，保留安装、配置、三工具契约、搜索语法、错误码、限速计费、安全边界与 MIT 署名。
+- 版本升为 `0.5.0`；Python 最低版本与直接依赖不变。
+
+### Removed
+
+- 移除 `LICENSE-MITNC-1.0` 文件与 `MITNC-1.0` 许可声明。
+- 移除 `deepseek_search` 与 `deepseek_image_search` 上形同虚设的 `anyOf` `outputSchema`，将完整 `tools/list` 体积进一步压降至 5,000 字节以内。
+
 ## [0.4.0] - 2026-12-27
 
 ### Added

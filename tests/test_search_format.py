@@ -7,7 +7,6 @@ from typing import Any
 import pytest
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
-from jsonschema import Draft202012Validator
 
 from deepseek_scout_mcp import server
 from test_server_unit import install_post, make_response
@@ -54,10 +53,11 @@ def assert_compact(result: Any) -> ToolResult:
     assert isinstance(result, ToolResult)
     assert len(result.content) == 1
     assert result.content[0].type == "text"
+    assert result.structured_content is None
     return result
 
 
-def test_compact_is_default_and_splits_markdown_from_normalized_sources(
+def test_compact_is_default_and_returns_single_channel_markdown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     raw = response(
@@ -84,7 +84,7 @@ def test_compact_is_default_and_splits_markdown_from_normalized_sources(
 
     result = assert_compact(invoke())
 
-    assert result.structured_content == {
+    assert server._normalize_compact_search(raw, 10) == {
         "sources": [
             {
                 "url": "https://example.com/a",
@@ -113,11 +113,9 @@ def test_compact_is_default_and_splits_markdown_from_normalized_sources(
         "count": 10,
         "need_content": False,
     }
-    exposed = json.dumps(result.structured_content) + result.content[0].text
+    exposed = result.content[0].text
     for private_field in ("site_name", "site_icon", "authority", "rerank_score", "Example site"):
         assert private_field not in exposed
-    assert "content" not in result.structured_content
-    assert all("content" not in source for source in result.structured_content["sources"])
 
 
 def test_compact_empty_results_match_official_footer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -125,7 +123,6 @@ def test_compact_empty_results_match_official_footer(monkeypatch: pytest.MonkeyP
 
     result = assert_compact(invoke())
 
-    assert result.structured_content == {"sources": [], "truncated": False}
     assert result.content[0].text == "\n\n".join([NOTICE, "No results found.", CITATION])
 
 
@@ -133,11 +130,12 @@ def test_compact_empty_title_does_not_survive_normalization(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     raw_item = item(title="")
-    install_post(monkeypatch, make_response(200, response(raw_item)))
+    raw = response(raw_item)
+    install_post(monkeypatch, make_response(200, raw))
 
     result = assert_compact(invoke())
 
-    assert result.structured_content == {
+    assert server._normalize_compact_search(raw, 10) == {
         "sources": [
             {
                 "url": "https://example.com/a",
@@ -179,8 +177,6 @@ def test_compact_limits_sources_to_count_and_marks_truncation(
     result = assert_compact(invoke(count=10, response_format="compact"))
 
     assert stub.calls[0]["json"]["count"] == 10
-    assert len(result.structured_content["sources"]) == 10
-    assert result.structured_content["truncated"] is True
     lines = result.content[0].text.split("\n")
     assert len([line for line in lines if line.startswith("- [")]) == 10
     assert "- [Title 11]" not in result.content[0].text
@@ -300,46 +296,6 @@ def test_raw_still_passes_through_unrecognized_success_object(
 
 
 @pytest.mark.parametrize(
-    "structured",
-    [
-        {"results": [], "type": "text"},
-        {"results": [], "type": "text", "sources": [], "truncated": False},
-        {"results": [], "type": "text", "sources": "extra", "truncated": "extra"},
-        {"sources": [], "truncated": False},
-        {"anything": ["untouched"]},
-        {
-            "sources": [
-                {
-                    "url": "https://example.com",
-                    "title": "Example",
-                    "snippet": "short",
-                    "summary": "bounded",
-                    "publishedAt": "2026-12-24",
-                }
-            ],
-            "truncated": False,
-        },
-    ],
-)
-def test_declared_output_schema_accepts_compact_and_every_raw_object(
-    structured: dict[str, Any],
-) -> None:
-    schema = server._search_output_schema()
-    Draft202012Validator.check_schema(schema)
-    Draft202012Validator(schema).validate(structured)
-
-
-def test_output_schema_does_not_reject_raw_objects_by_key_name() -> None:
-    schema = server._search_output_schema()
-    assert schema["type"] == "object"
-    assert "anyOf" in schema
-    raw_branch = schema["anyOf"][1]
-    assert raw_branch["type"] == "object"
-    assert raw_branch["additionalProperties"] is True
-    assert "not" not in raw_branch
-
-
-@pytest.mark.parametrize(
     "text, expected",
     [
         ("a b", "a b"),
@@ -351,25 +307,31 @@ def test_output_schema_does_not_reject_raw_objects_by_key_name() -> None:
 def test_compact_whitespace_uses_ecmascript_set_not_python_isspace(
     text: str, expected: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    install_post(monkeypatch, make_response(200, response(item(summary=text))))
+    raw = response(item(summary=text))
+    install_post(monkeypatch, make_response(200, raw))
 
     result = assert_compact(invoke())
+    normalized = server._normalize_compact_search(raw, 10)
 
     if expected:
-        assert result.structured_content["sources"][0]["summary"] == expected
+        assert normalized["sources"][0]["summary"] == expected
+        assert expected in result.content[0].text
     else:
-        assert "summary" not in result.structured_content["sources"][0]
+        assert "summary" not in normalized["sources"][0]
+        assert "short" in result.content[0].text
 
 
 def test_compact_summary_keeps_exactly_800_utf16_units(monkeypatch: pytest.MonkeyPatch) -> None:
     summary = ("\U0001f600" * 399) + ("a" * 2)
     assert len(summary) == 401
     assert len(summary.encode("utf-16-le")) // 2 == 800
-    install_post(monkeypatch, make_response(200, response(item(summary=summary))))
+    raw = response(item(summary=summary))
+    install_post(monkeypatch, make_response(200, raw))
 
     result = assert_compact(invoke())
 
-    assert result.structured_content["sources"][0]["summary"] == summary
+    assert server._normalize_compact_search(raw, 10)["sources"][0]["summary"] == summary
+    assert summary in result.content[0].text
 
 
 def test_compact_summary_cuts_801_utf16_units_and_adds_ellipsis(
@@ -377,11 +339,12 @@ def test_compact_summary_cuts_801_utf16_units_and_adds_ellipsis(
 ) -> None:
     summary = ("\U0001f600" * 399) + "abc"
     assert len(summary.encode("utf-16-le")) // 2 == 801
-    install_post(monkeypatch, make_response(200, response(item(summary=summary))))
+    raw = response(item(summary=summary))
+    install_post(monkeypatch, make_response(200, raw))
 
     result = assert_compact(invoke())
 
-    bounded = result.structured_content["sources"][0]["summary"]
+    bounded = server._normalize_compact_search(raw, 10)["sources"][0]["summary"]
     assert bounded == ("\U0001f600" * 399) + "a…"
     assert len(bounded.encode("utf-16-le")) // 2 == 800
     assert bounded in result.content[0].text
@@ -391,26 +354,28 @@ def test_compact_summary_does_not_leave_unpaired_high_surrogate_at_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     summary = ("a" * 798) + "\U0001f600" + "tail"
-    install_post(monkeypatch, make_response(200, response(item(summary=summary))))
+    raw = response(item(summary=summary))
+    install_post(monkeypatch, make_response(200, raw))
 
     result = assert_compact(invoke())
 
-    bounded = result.structured_content["sources"][0]["summary"]
+    bounded = server._normalize_compact_search(raw, 10)["sources"][0]["summary"]
     assert bounded == ("a" * 798) + "…"
     assert len(bounded.encode("utf-16-le")) // 2 == 799
     assert "\ud83d" not in bounded
+    assert bounded in result.content[0].text
 
 
 def test_compact_ellipsis_budget_is_utf16_units_on_python_astral_characters(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Python's len() sees 399 astral code points; JavaScript and DSH see 798
-    # UTF-16 units. Add one BMP character to cross the 799-unit cut budget.
     summary = ("\U0001f600" * 399) + "x"
     assert len(summary) == 400
     assert len(summary.encode("utf-16-le")) // 2 == 799
-    install_post(monkeypatch, make_response(200, response(item(summary=summary))))
+    raw = response(item(summary=summary))
+    install_post(monkeypatch, make_response(200, raw))
 
     result = assert_compact(invoke())
 
-    assert result.structured_content["sources"][0]["summary"] == summary
+    assert server._normalize_compact_search(raw, 10)["sources"][0]["summary"] == summary
+    assert summary in result.content[0].text

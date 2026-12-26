@@ -41,7 +41,7 @@ def string_branch(property_schema: dict[str, Any]) -> dict[str, Any]:
 def test_stdio_initialize_version_tools_and_input_schemas() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.4.0"
+        assert initialization["serverInfo"]["version"] == "0.5.0"
         assert initialization["protocolVersion"] == "2025-06-18"
 
         tools = client.list_tools()
@@ -72,12 +72,7 @@ def test_stdio_initialize_version_tools_and_input_schemas() -> None:
         assert search_props["response_format"]["type"] == "string"
         assert search_props["response_format"]["enum"] == ["compact", "raw"]
         assert search_props["response_format"]["default"] == "compact"
-        search_output = by_name["deepseek_search"]["outputSchema"]
-        assert search_output["type"] == "object"
-        assert search_output["anyOf"][0]["properties"]["sources"]["type"] == "array"
-        assert search_output["anyOf"][0]["properties"]["truncated"]["type"] == "boolean"
-        summary_schema = search_output["anyOf"][0]["properties"]["sources"]["items"]["properties"]["summary"]
-        assert summary_schema["maxLength"] == 800
+        assert not by_name["deepseek_search"].get("outputSchema")
 
         fetch_input = by_name["deepseek_fetch"]["inputSchema"]
         fetch_props = fetch_input["properties"]
@@ -385,7 +380,7 @@ def test_stdio_preserves_nonempty_search_results_in_structured_content() -> None
         assert json.dumps(result["structuredContent"])  # serializable over MCP
 
 
-def test_stdio_compact_markdown_and_structured_content_are_separate_channels() -> None:
+def test_stdio_compact_is_single_channel_markdown_and_raw_is_full_json() -> None:
     payload = {
         "results": [
             {
@@ -410,8 +405,6 @@ def test_stdio_compact_markdown_and_structured_content_are_separate_channels() -
         ],
         "type": "text",
         "extra_top_level": True,
-        # Raw must preserve even top-level names that collide with compact's
-        # fields; compact ignores these two and projects only its own object.
         "sources": [],
         "truncated": False,
     }
@@ -431,19 +424,7 @@ def test_stdio_compact_markdown_and_structured_content_are_separate_channels() -
         compact_response = client.call_tool("deepseek_search", {"query": "example"})
         compact_result = tool_result(compact_response)
         assert compact_result.get("isError", False) is False
-        assert compact_result["structuredContent"] == {
-            "sources": [
-                {
-                    "url": "https://example.com/a",
-                    "title": "Example",
-                    "snippet": "short",
-                    "summary": "first second",
-                    "publishedAt": "2026-12-24",
-                },
-                {"url": "https://example.org/fallback", "snippet": "snippet fallback"},
-            ],
-            "truncated": False,
-        }
+        assert "structuredContent" not in compact_result
         assert tool_text(compact_response) == expected_text
         assert not tool_text(compact_response).startswith("{")
         assert upstream.requests[0]["body"] == {

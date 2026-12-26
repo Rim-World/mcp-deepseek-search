@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
-from jsonschema import Draft202012Validator
 
 from deepseek_scout_mcp import server
 from test_server_unit import install_post, make_response
@@ -90,6 +89,7 @@ def assert_compact(result: Any) -> ToolResult:
     assert isinstance(result, ToolResult)
     assert len(result.content) == 1
     assert result.content[0].type == "text"
+    assert result.structured_content is None
     return result
 
 
@@ -127,7 +127,7 @@ def test_image_compact_is_default_projects_image_fields_and_uses_custom_markdown
 
     result = assert_compact(invoke_text())
 
-    assert result.structured_content == {
+    assert server._normalize_compact_image_search(raw, 10) == {
         "sources": [
             {
                 "url": "https://example.com/a",
@@ -173,7 +173,7 @@ def test_image_compact_is_default_projects_image_fields_and_uses_custom_markdown
         "count": 10,
         "need_content": False,
     }
-    exposed = json.dumps(result.structured_content, ensure_ascii=False) + result.content[0].text
+    exposed = result.content[0].text
     for private_text in (
         "private page body",
         "site_name",
@@ -238,25 +238,8 @@ def test_image_compact_include_all_links_restores_full_image_line(
     assert "https://img.example.com/original.png" not in default_text
     assert all_result.content[0].text == expected_all
     assert explicit_false_result.content[0].text == default_text
-    assert all_result.structured_content == default_result.structured_content
-    assert default_result.structured_content == {
-        "sources": [
-            {
-                "url": "https://example.com/a",
-                "title": "Example",
-                "snippet": "short",
-                "summary": "summary",
-                "publishedAt": "2026-12-24",
-                "image": {
-                    "url": "https://img.example.com/temporary-original",
-                    "thumbnail_url": "https://img.example.com/temporary-thumb",
-                    "originurl": "https://img.example.com/original.png",
-                    "image_alt": "Poster alt",
-                },
-            }
-        ],
-        "truncated": False,
-    }
+    assert all_result.structured_content is None
+    assert default_result.structured_content is None
     assert len(stub.calls) == 3
     for call in stub.calls:
         assert "include_all_image_links" not in call["json"]
@@ -310,7 +293,7 @@ def test_image_compact_primary_link_falls_back_in_upstream_order(
     assert f"  Image: {expected_link} — alt: Poster alt\n" in text
     for url in unexpected_links:
         assert url not in text
-    normalized_image = result.structured_content["sources"][0]["image"]
+    normalized_image = server._normalize_compact_image_search(raw, 10)["sources"][0]["image"]
     assert set(normalized_image) == {
         key
         for key in ("url", "thumbnail_url", "originurl", "image_alt")
@@ -350,7 +333,6 @@ def test_image_compact_empty_results(monkeypatch: pytest.MonkeyPatch) -> None:
     install_post(monkeypatch, make_response(200, response()))
     result = assert_compact(invoke_text())
 
-    assert result.structured_content == {"sources": [], "truncated": False}
     assert result.content[0].text == "\n\n".join([NOTICE, "No results found.", FOOTER])
 
 
@@ -370,7 +352,7 @@ def test_image_compact_date_only_source_line(monkeypatch: pytest.MonkeyPatch) ->
 
     result = assert_compact(invoke_text())
 
-    assert result.structured_content == {
+    assert server._normalize_compact_image_search(raw, 10) == {
         "sources": [
             {
                 "url": "https://example.com/a",
@@ -398,8 +380,6 @@ def test_image_compact_limits_sources_to_count_and_marks_truncation(
     result = assert_compact(invoke_text(count=10, response_format="compact"))
 
     assert stub.calls[0]["json"]["count"] == 10
-    assert len(result.structured_content["sources"]) == 10
-    assert result.structured_content["truncated"] is True
     assert "- [Image 11]" not in result.content[0].text
     assert (
         "\n\n(Showing the first 10 image results. Refine the query for more.)\n\n"
@@ -410,11 +390,12 @@ def test_image_compact_limits_sources_to_count_and_marks_truncation(
 def test_image_compact_summary_uses_shared_utf16_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     summary = ("\U0001f600" * 399) + "abc"
     assert len(summary.encode("utf-16-le")) // 2 == 801
-    install_post(monkeypatch, make_response(200, response(item(summary=summary))))
+    raw = response(item(summary=summary))
+    install_post(monkeypatch, make_response(200, raw))
 
     result = assert_compact(invoke_text())
 
-    bounded = result.structured_content["sources"][0]["summary"]
+    bounded = server._normalize_compact_image_search(raw, 10)["sources"][0]["summary"]
     assert bounded == ("\U0001f600" * 399) + "a…"
     assert len(bounded.encode("utf-16-le")) // 2 == 800
     assert bounded in result.content[0].text
@@ -613,72 +594,6 @@ def test_image_raw_still_passes_through_unrecognized_success_object(
     install_post(monkeypatch, make_response(200, raw))
 
     assert invoke_text(response_format="raw") == raw
-
-
-@pytest.mark.parametrize(
-    "structured",
-    [
-        {"sources": [], "truncated": False},
-        {
-            "sources": [
-                {
-                    "url": "https://example.com/post",
-                    "title": "Poster",
-                    "snippet": "short",
-                    "summary": "bounded",
-                    "publishedAt": "2026-06-01T08:00:00+08:00",
-                    "image": {
-                        "url": "https://img.example.com/temporary-original",
-                        "thumbnail_url": "https://img.example.com/temporary-thumb",
-                        "originurl": "https://img.example.com/original.png",
-                        "image_alt": "Poster alt",
-                    },
-                },
-                {"url": "https://example.org/only-alt", "image": {"image_alt": "Alt only"}},
-            ],
-            "truncated": True,
-        },
-        {"anything": ["untouched"]},
-        {"results": [], "type": "text_to_image"},
-        {"sources": "not compact", "truncated": "not bool"},
-        {"sources": [], "truncated": False, "extra": "raw object"},
-    ],
-)
-def test_image_output_schema_accepts_compact_and_every_raw_object(
-    structured: dict[str, Any],
-) -> None:
-    schema = server._image_search_output_schema()
-    Draft202012Validator.check_schema(schema)
-    Draft202012Validator(schema).validate(structured)
-
-
-def test_image_output_schema_compact_rejects_extra_fields_and_raw_branch_is_unconditional() -> None:
-    schema = server._image_search_output_schema()
-    validator = Draft202012Validator(schema)
-    assert schema["type"] == "object"
-    assert "anyOf" in schema
-    raw_branch = schema["anyOf"][1]
-    assert raw_branch["type"] == "object"
-    assert raw_branch["additionalProperties"] is True
-    assert "not" not in raw_branch
-    assert "anything" not in raw_branch.get("properties", {})
-    compact_branch = schema["anyOf"][0]
-    assert compact_branch["additionalProperties"] is False
-    assert compact_branch["properties"]["sources"]["items"]["additionalProperties"] is False
-    image_schema = compact_branch["properties"]["sources"]["items"]["properties"]["image"]
-    assert image_schema["additionalProperties"] is False
-    assert set(image_schema["properties"]) == {
-        "url",
-        "thumbnail_url",
-        "originurl",
-        "image_alt",
-    }
-    assert image_schema["properties"]["url"]["minLength"] == 1
-    Draft202012Validator(compact_branch).validate({"sources": [], "truncated": False})
-    with pytest.raises(Exception):
-        Draft202012Validator(compact_branch).validate(
-            {"sources": [{"url": "https://example.com", "extra": 1}], "truncated": False}
-        )
 
 
 @pytest.mark.parametrize("query", [None, "", "   ", 123, "x" * 10001])

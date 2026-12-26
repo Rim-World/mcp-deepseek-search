@@ -26,17 +26,35 @@ _set_number("SCOUT_TEST_MAX_RETRY_DELAY", "MAX_RETRY_DELAY_SECONDS", float)
 _set_number("SCOUT_TEST_CALL_DEADLINE", "CALL_DEADLINE_SECONDS", float)
 _set_number("SCOUT_TEST_MAX_RESPONSE_BYTES", "MAX_RESPONSE_BYTES", int)
 _set_number("SCOUT_TEST_MAX_CONCURRENT", "MAX_CONCURRENT_REQUESTS", int)
-_set_number("SCOUT_TEST_RATE_LIMIT_CALLS", "RATE_LIMIT_MAX_CALLS", int)
+_set_number("SCOUT_TEST_SEARCH_RATE_LIMIT", "SEARCH_RATE_LIMIT_QPS", int)
+_set_number("SCOUT_TEST_FETCH_RATE_LIMIT", "FETCH_RATE_LIMIT_QPS", int)
 _set_number("SCOUT_TEST_RATE_LIMIT_WINDOW", "RATE_LIMIT_WINDOW_SECONDS", float)
+
+if "SCOUT_TEST_RATE_LIMIT_CALLS" in os.environ:
+    legacy_calls = int(os.environ["SCOUT_TEST_RATE_LIMIT_CALLS"])
+    if "SCOUT_TEST_SEARCH_RATE_LIMIT" not in os.environ:
+        server.SEARCH_RATE_LIMIT_QPS = legacy_calls
+    if "SCOUT_TEST_FETCH_RATE_LIMIT" not in os.environ:
+        server.FETCH_RATE_LIMIT_QPS = legacy_calls
 
 if any(
     name in os.environ
-    for name in ("SCOUT_TEST_RATE_LIMIT_CALLS", "SCOUT_TEST_RATE_LIMIT_WINDOW")
+    for name in (
+        "SCOUT_TEST_SEARCH_RATE_LIMIT",
+        "SCOUT_TEST_FETCH_RATE_LIMIT",
+        "SCOUT_TEST_RATE_LIMIT_CALLS",
+        "SCOUT_TEST_RATE_LIMIT_WINDOW",
+    )
 ):
-    server._TOOL_RATE_LIMITER = server.SlidingWindowRateLimiter(
-        server.RATE_LIMIT_MAX_CALLS,
+    server._SEARCH_RATE_LIMITER = server.SlidingWindowRateLimiter(
+        server.SEARCH_RATE_LIMIT_QPS,
         server.RATE_LIMIT_WINDOW_SECONDS,
     )
+    server._FETCH_RATE_LIMITER = server.SlidingWindowRateLimiter(
+        server.FETCH_RATE_LIMIT_QPS,
+        server.RATE_LIMIT_WINDOW_SECONDS,
+    )
+
 if "SCOUT_TEST_MAX_CONCURRENT" in os.environ:
     server._HTTP_IN_FLIGHT = server.InFlightLimiter(server.MAX_CONCURRENT_REQUESTS)
 

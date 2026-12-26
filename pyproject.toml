@@ -1,13 +1,13 @@
 [project]
 name = "deepseek-scout-mcp"
-version = "0.4.0"
+version = "0.5.0"
 description = "Hardened FastMCP server wrapping DeepSeek's Search and Fetch APIs"
 readme = "README.md"
 authors = [
     { name = "weigu77", email = "3444567034@qq.com" }
 ]
-license = "MIT AND LicenseRef-MITNC-1.0"
-license-files = ["LICENSE", "LICENSE-MITNC-1.0"]
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "fastmcp>=4.1.0",

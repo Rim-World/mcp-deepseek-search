@@ -37,7 +37,7 @@ from fastmcp.tools import ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 logger = logging.getLogger(__name__)
 
@@ -52,8 +52,9 @@ RESPONSE_CHUNK_BYTES = 64 * 1024
 MAX_ATTEMPTS = 3
 RETRY_BASE_DELAY_SECONDS = 1.0
 MAX_RETRY_DELAY_SECONDS = 30.0
-RATE_LIMIT_MAX_CALLS = 100
-RATE_LIMIT_WINDOW_SECONDS = 60.0
+SEARCH_RATE_LIMIT_QPS = 100
+FETCH_RATE_LIMIT_QPS = 25
+RATE_LIMIT_WINDOW_SECONDS = 1.0
 MAX_CONCURRENT_REQUESTS = 8
 SEARCH_COMPACT_MAX_RESULTS = 10
 SEARCH_SUMMARY_MAX_UTF16_UNITS = 800
@@ -100,17 +101,27 @@ _JS_WHITESPACE_RE = re.compile(f"[{re.escape(_JS_WHITESPACE)}]+")
 
 
 class SlidingWindowRateLimiter:
-    """进程内的精确滚动窗口限流器，供所有 MCP 工具调用共享。"""
+    """进程内的精确滚动窗口限流器，按端点 QPS 额度执行。"""
 
     def __init__(
         self,
-        max_calls: int = RATE_LIMIT_MAX_CALLS,
+        max_calls: int = SEARCH_RATE_LIMIT_QPS,
         window_seconds: float = RATE_LIMIT_WINDOW_SECONDS,
         *,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        if max_calls < 1 or window_seconds <= 0:
-            raise ValueError("max_calls must be at least 1 and window_seconds must be positive")
+        if (
+            isinstance(max_calls, bool)
+            or not isinstance(max_calls, int)
+            or max_calls < 1
+            or isinstance(window_seconds, bool)
+            or not isinstance(window_seconds, (int, float))
+            or not math.isfinite(window_seconds)
+            or window_seconds <= 0
+        ):
+            raise ValueError(
+                "max_calls must be an integer >= 1 and window_seconds must be a finite positive number"
+            )
         self.max_calls = max_calls
         self.window_seconds = float(window_seconds)
         self._clock = clock
@@ -147,7 +158,12 @@ class InFlightLimiter:
         self._semaphore.release()
 
 
-_TOOL_RATE_LIMITER = SlidingWindowRateLimiter()
+_SEARCH_RATE_LIMITER = SlidingWindowRateLimiter(
+    SEARCH_RATE_LIMIT_QPS, RATE_LIMIT_WINDOW_SECONDS
+)
+_FETCH_RATE_LIMITER = SlidingWindowRateLimiter(
+    FETCH_RATE_LIMIT_QPS, RATE_LIMIT_WINDOW_SECONDS
+)
 _HTTP_IN_FLIGHT = InFlightLimiter()
 _SHARED_HTTP_CLIENTS: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx2.AsyncClient] = (
     WeakKeyDictionary()
@@ -268,13 +284,26 @@ def _format_validation_error(exc: Exception) -> str:
 
 class _ToolRateLimitMiddleware(Middleware):
     async def on_call_tool(self, context: Any, call_next: Any) -> Any:
-        allowed, retry_after = _TOOL_RATE_LIMITER.try_acquire()
-        if not allowed:
-            raise ToolError(
-                f"Server tool rate limit exceeded: at most {RATE_LIMIT_MAX_CALLS} calls per "
-                f"{RATE_LIMIT_WINDOW_SECONDS:g} seconds across all tools. "
-                f"Retry after {retry_after:.2f} seconds."
-            )
+        tool_name = getattr(getattr(context, "message", None), "name", None)
+        limiter: SlidingWindowRateLimiter | None
+        if tool_name in {"deepseek_search", "deepseek_image_search"}:
+            limiter = _SEARCH_RATE_LIMITER
+            scope = "search tools"
+        elif tool_name == "deepseek_fetch":
+            limiter = _FETCH_RATE_LIMITER
+            scope = "deepseek_fetch"
+        else:
+            limiter = None
+            scope = ""
+        if limiter is not None:
+            allowed, retry_after = limiter.try_acquire()
+            if not allowed:
+                unit = "second" if limiter.window_seconds == 1 else "seconds"
+                raise ToolError(
+                    f"Server tool rate limit exceeded for {scope}: at most "
+                    f"{limiter.max_calls} calls per {limiter.window_seconds:g} {unit}. "
+                    f"Retry after {retry_after:.2f} seconds."
+                )
         try:
             return await call_next(context)
         except (FastMCPValidationError, ValidationError) as exc:
@@ -334,7 +363,7 @@ class ImageInput(BaseModel):
             # Advertise the limit in JSON Schema but enforce it at runtime:
             # Pydantic validation errors can echo long input values.
             json_schema_extra={"maxLength": 8192},
-            description="HTTP(S) image URL.",
+            description="Public HTTP(S) image URL (preferred in chat).",
         ),
     ] = None
     base64: Annotated[
@@ -343,7 +372,10 @@ class ImageInput(BaseModel):
             min_length=1,
             # See ImageInput.url: reject oversized image data without echoing it.
             json_schema_extra={"maxLength": IMAGE_BASE64_MAX_CHARS},
-            description="Pure Base64 image (<=32MiB decoded).",
+            description=(
+                "Pure Base64 image (<=32MiB decoded; programmatic/host callers only, "
+                "do not hand-encode in chat)."
+            ),
         ),
     ] = None
     region: Annotated[
@@ -436,7 +468,9 @@ def _validate_http_url(url: str, field_name: str = "url") -> None:
     except ValueError:
         raise ToolError(f"{field_name} is not a valid HTTP(S) URL") from None
     if parsed.scheme.lower() not in {"http", "https"}:
-        raise ToolError(f"{field_name} must use the http or https scheme")
+        raise ToolError(
+            f"{field_name} must use the http or https scheme (local file paths are not supported)"
+        )
     if not hostname:
         raise ToolError(f"{field_name} must include a host")
     if parsed.username is not None or parsed.password is not None:
@@ -705,51 +739,6 @@ async def _request_json(endpoint: str, payload: dict[str, Any]) -> dict[str, Any
         return data
 
     raise ToolError("DeepSeek API request failed without a response")
-
-
-def _search_output_schema() -> dict[str, Any]:
-    """MCP output schema for the dual-shape Search result.
-
-    Compact mode returns only the normalized model-facing fields. Raw mode
-    returns the upstream object without projection (normally with ``results``
-    and possibly arbitrary additional fields). The raw branch accepts any
-    object so clients validating against outputSchema do not reject upstream
-    responses carrying keys named ``sources`` or ``truncated``.
-    """
-    compact = {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {
-            "sources": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        "url": {"type": "string"},
-                        "title": {"type": "string"},
-                        "snippet": {"type": "string"},
-                        "publishedAt": {"type": "string"},
-                        "summary": {
-                            "type": "string",
-                            "maxLength": SEARCH_SUMMARY_MAX_UTF16_UNITS,
-                        },
-                    },
-                    "required": ["url"],
-                },
-            },
-            "truncated": {"type": "boolean"},
-        },
-        "required": ["sources", "truncated"],
-    }
-    return {
-        "title": "DeepSeekSearchOutput",
-        "type": "object",
-        "anyOf": [
-            compact,
-            {"type": "object", "additionalProperties": True},
-        ],
-    }
 
 
 def _invalid_search_response() -> ToolError:
@@ -1233,57 +1222,6 @@ def _format_compact_image_search(
     return "\n\n".join(parts)
 
 
-def _image_search_output_schema() -> dict[str, Any]:
-    """MCP output schema for compact image results or untouched raw objects."""
-    image = {
-        "type": "object",
-        "additionalProperties": False,
-        "minProperties": 1,
-        "properties": {
-            "url": {"type": "string", "minLength": 1},
-            "thumbnail_url": {"type": "string", "minLength": 1},
-            "originurl": {"type": "string", "minLength": 1},
-            "image_alt": {"type": "string", "minLength": 1},
-        },
-    }
-    compact = {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {
-            "sources": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "properties": {
-                        "url": {"type": "string", "minLength": 1},
-                        "title": {"type": "string", "minLength": 1},
-                        "snippet": {"type": "string", "minLength": 1},
-                        "publishedAt": {"type": "string", "minLength": 1},
-                        "summary": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": SEARCH_SUMMARY_MAX_UTF16_UNITS,
-                        },
-                        "image": image,
-                    },
-                    "required": ["url"],
-                },
-            },
-            "truncated": {"type": "boolean"},
-        },
-        "required": ["sources", "truncated"],
-    }
-    return {
-        "title": "DeepSeekImageSearchOutput",
-        "type": "object",
-        "anyOf": [
-            compact,
-            {"type": "object", "additionalProperties": True},
-        ],
-    }
-
-
 def _validate_fetch_mode(response_format: str, max_length: int, start_index: int) -> None:
     if response_format != "compact" and response_format != "raw":
         raise ToolError('response_format must be "compact" or "raw"')
@@ -1374,9 +1312,8 @@ def _format_compact_fetch(
 @mcp.tool(
     name="deepseek_search",
     description=(
-        "Search the web via DeepSeek. Default compact mode returns concise Markdown "
-        "(count 1-10, need_content=false); use raw for full JSON, webpage content, "
-        "or count 1-50."
+        "Search the web via DeepSeek. Compact returns Markdown (count 1-10, "
+        "need_content=false); use raw for full JSON, page content, or count 1-50."
     ),
     annotations=ToolAnnotations(
         title="DeepSeek Web Search",
@@ -1385,7 +1322,6 @@ def _format_compact_fetch(
         idempotentHint=True,
         openWorldHint=True,
     ),
-    output_schema=_search_output_schema(),
 )
 async def deepseek_search(
     query: Annotated[
@@ -1425,7 +1361,7 @@ async def deepseek_search(
         Field(description='Output mode: "compact" or "raw".'),
     ] = "compact",
 ) -> dict[str, Any] | ToolResult:
-    """Search webpages; returns bounded Markdown + structured sources or raw JSON."""
+    """Search webpages; returns single-channel Markdown (compact) or raw JSON."""
     _validate_query(query)
     _validate_search_mode(response_format, count, need_content)
     if ori_question is not None and len(ori_question) > 10000:
@@ -1445,17 +1381,14 @@ async def deepseek_search(
     if response_format == "raw":
         return raw
     normalized = _normalize_compact_search(raw, count)
-    return ToolResult(
-        content=_format_compact_search(normalized),
-        structured_content=normalized,
-    )
+    return ToolResult(content=_format_compact_search(normalized))
 
 
 @mcp.tool(
     name="deepseek_fetch",
     description=(
-        "Fetch a webpage as Markdown via DeepSeek. Default compact mode caps output "
-        "at max_length (200000) with start_index pagination; use raw for full JSON."
+        "Fetch a webpage as Markdown via DeepSeek. Compact caps output at "
+        "max_length (200000) with start_index pagination; use raw for full JSON."
     ),
     annotations=ToolAnnotations(
         title="DeepSeek Web Fetch",
@@ -1512,8 +1445,9 @@ async def deepseek_fetch(
     name="deepseek_image_search",
     description=(
         "Search images via DeepSeek (text_to_image with query, or image_to_image "
-        "with image url/base64 and optional region). Compact returns Markdown with "
-        "one primary image link (7-day expiry); use raw for full JSON or count 1-50."
+        "with image.url in chat or image.base64 from programmatic callers). Compact "
+        "returns Markdown with one primary link (7-day expiry); use raw for full "
+        "JSON or count 1-50."
     ),
     annotations=ToolAnnotations(
         title="DeepSeek Image Search",
@@ -1522,7 +1456,6 @@ async def deepseek_fetch(
         idempotentHint=True,
         openWorldHint=True,
     ),
-    output_schema=_image_search_output_schema(),
 )
 async def deepseek_image_search(
     type: Annotated[
@@ -1574,7 +1507,7 @@ async def deepseek_image_search(
         Field(description="Show all image links in compact Markdown."),
     ] = False,
 ) -> dict[str, Any] | ToolResult:
-    """Search images; returns bounded Markdown + structured sources or raw JSON."""
+    """Search images; returns single-channel Markdown (compact) or raw JSON."""
     payload = _build_image_search_request(
         search_type=type,
         query=query,
@@ -1593,8 +1526,7 @@ async def deepseek_image_search(
     return ToolResult(
         content=_format_compact_image_search(
             normalized, include_all_image_links=include_all_image_links
-        ),
-        structured_content=normalized,
+        )
     )
 
 

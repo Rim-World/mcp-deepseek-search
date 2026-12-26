@@ -202,39 +202,46 @@ def test_stdio_raw_bytes_are_capped_before_empty_gzip_tail_is_consumed() -> None
             assert elapsed < 1.5
 
 
-def test_stdio_global_rate_limit_is_shared_by_all_three_tools_and_recovers() -> None:
+def test_stdio_search_rate_limit_is_shared_by_search_tools_and_recovers() -> None:
     with FakeUpstream() as upstream:
         upstream.enqueue(
             StubReply(200, SUCCESS_SEARCH),
-            StubReply(200, SUCCESS_FETCH),
             StubReply(200, SUCCESS_IMAGE),
+            StubReply(200, SUCCESS_FETCH),
             StubReply(200, SUCCESS_SEARCH),
         )
         with McpStdioClient(
             upstream.base_url,
             extra_env={
-                "SCOUT_TEST_RATE_LIMIT_CALLS": "3",
-                "SCOUT_TEST_RATE_LIMIT_WINDOW": "2.0",
+                "SCOUT_TEST_SEARCH_RATE_LIMIT": "2",
+                "SCOUT_TEST_FETCH_RATE_LIMIT": "1",
+                "SCOUT_TEST_RATE_LIMIT_WINDOW": "1.5",
             },
         ) as client:
             client.initialize()
             first = tool_result(client.call_tool("deepseek_search", {"query": "one"}))
             second = tool_result(
-                client.call_tool("deepseek_fetch", {"url": "https://example.com/two"})
-            )
-            third = tool_result(
                 client.call_tool(
-                    "deepseek_image_search", {"type": "text_to_image", "query": "three"}
+                    "deepseek_image_search", {"type": "text_to_image", "query": "two"}
                 )
             )
-            fourth_response = client.call_tool("deepseek_search", {"query": "four"})
-            fourth = tool_result(fourth_response)
+            third_response = client.call_tool("deepseek_search", {"query": "three"})
+            third = tool_result(third_response)
 
             assert first.get("isError", False) is False
             assert second.get("isError", False) is False
-            assert third.get("isError", False) is False
-            assert fourth.get("isError") is True
-            assert "rate limit" in tool_text(fourth_response).lower()
+            assert third.get("isError") is True
+            assert "rate limit" in tool_text(third_response).lower()
+
+            fetch_ok = tool_result(
+                client.call_tool("deepseek_fetch", {"url": "https://example.com/ok"})
+            )
+            fetch_limited = client.call_tool(
+                "deepseek_fetch", {"url": "https://example.com/limited"}
+            )
+            assert fetch_ok.get("isError", False) is False
+            assert tool_result(fetch_limited).get("isError") is True
+            assert "rate limit" in tool_text(fetch_limited).lower()
             assert len(upstream.requests) == 3
             assert [tool["name"] for tool in client.list_tools()] == [
                 "deepseek_search",
@@ -242,9 +249,9 @@ def test_stdio_global_rate_limit_is_shared_by_all_three_tools_and_recovers() -> 
                 "deepseek_image_search",
             ]
 
-            time.sleep(2.05)
-            fifth = tool_result(client.call_tool("deepseek_search", {"query": "five"}))
-            assert fifth.get("isError", False) is False
+            time.sleep(1.55)
+            recovered = tool_result(client.call_tool("deepseek_search", {"query": "five"}))
+            assert recovered.get("isError", False) is False
             assert len(upstream.requests) == 4
 
 

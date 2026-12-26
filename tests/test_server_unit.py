@@ -647,9 +647,10 @@ def test_zero_retry_after_is_respected(monkeypatch: pytest.MonkeyPatch, sleeps: 
     assert sleeps == [0.0]
 
 
-def test_default_global_rate_limit_is_100_calls_per_60_seconds() -> None:
-    assert server.RATE_LIMIT_MAX_CALLS == 100
-    assert server.RATE_LIMIT_WINDOW_SECONDS == 60.0
+def test_default_official_per_endpoint_rate_limits() -> None:
+    assert server.SEARCH_RATE_LIMIT_QPS == 100
+    assert server.FETCH_RATE_LIMIT_QPS == 25
+    assert server.RATE_LIMIT_WINDOW_SECONDS == 1.0
     assert server.MAX_CONCURRENT_REQUESTS == 8
     assert server.CALL_DEADLINE_SECONDS == 120.0
     assert server.MAX_RESPONSE_BYTES == 16 * 1024 * 1024

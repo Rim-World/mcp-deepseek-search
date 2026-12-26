@@ -84,7 +84,7 @@ def max_length(property_schema: dict[str, Any]) -> int:
 def test_stdio_image_search_schema_and_default_compact_returns_only_text_links() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.4.0"
+        assert initialization["serverInfo"]["version"] == "0.5.0"
         tools = client.list_tools()
         assert [tool["name"] for tool in tools] == [
             "deepseek_search",
@@ -142,27 +142,7 @@ def test_stdio_image_search_schema_and_default_compact_returns_only_text_links()
             assert field["maximum"] == 1
             assert field["default"] == default
 
-        output = image_tool["outputSchema"]
-        assert output["type"] == "object"
-        compact_branch = output["anyOf"][0]
-        assert compact_branch["additionalProperties"] is False
-        compact_props = compact_branch["properties"]
-        assert set(compact_props) == {"sources", "truncated"}
-        source_schema = compact_props["sources"]["items"]
-        assert source_schema["additionalProperties"] is False
-        assert "image" in source_schema["properties"]
-        compact_image = source_schema["properties"]["image"]
-        assert compact_image["additionalProperties"] is False
-        assert set(compact_image["properties"]) == {
-            "url",
-            "thumbnail_url",
-            "originurl",
-            "image_alt",
-        }
-        assert compact_props["sources"]["items"]["properties"]["summary"]["maxLength"] == 800
-        raw_branch = output["anyOf"][1]
-        assert raw_branch["type"] == "object"
-        assert raw_branch["additionalProperties"] is True
+        assert not image_tool.get("outputSchema")
 
         upstream.enqueue(StubReply(200, SUCCESS_IMAGE_TEXT))
         response = client.call_tool(
@@ -172,6 +152,7 @@ def test_stdio_image_search_schema_and_default_compact_returns_only_text_links()
         result = tool_result(response)
         assert result.get("isError", False) is False
         assert [block["type"] for block in result["content"]] == ["text"]
+        assert "structuredContent" not in result
         assert tool_text(response) == "\n\n".join(
             [
                 NOTICE,
@@ -181,24 +162,6 @@ def test_stdio_image_search_schema_and_default_compact_returns_only_text_links()
                 FOOTER,
             ]
         )
-        assert result["structuredContent"] == {
-            "sources": [
-                {
-                    "url": "https://example.com/posters/poster",
-                    "title": "Poster",
-                    "snippet": "short snippet",
-                    "summary": "Image summary",
-                    "publishedAt": "2026-06-01T08:00:00+08:00",
-                    "image": {
-                        "url": "https://img.example.com/temporary-original",
-                        "thumbnail_url": "https://img.example.com/temporary-thumb",
-                        "originurl": "https://img.example.com/poster.png",
-                        "image_alt": "Poster alt",
-                    },
-                }
-            ],
-            "truncated": False,
-        }
         assert len(upstream.requests) == 1
         request = upstream.requests[0]
         assert request["path"] == "/v1/tools/search"
@@ -213,7 +176,7 @@ def test_stdio_image_search_schema_and_default_compact_returns_only_text_links()
         text = tool_text(response)
         assert "body text stays in raw" not in text
         assert "Example News" not in text
-        assert "rerank_score" not in json.dumps(result["structuredContent"])
+        assert "rerank_score" not in text
 
 
 def test_stdio_image_search_include_all_links_is_text_only_opt_in() -> None:
@@ -253,12 +216,7 @@ def test_stdio_image_search_include_all_links_is_text_only_opt_in() -> None:
                     FOOTER,
                 ]
             )
-            assert result["structuredContent"]["sources"][0]["image"] == {
-                "url": "https://img.example.com/temporary-original",
-                "thumbnail_url": "https://img.example.com/temporary-thumb",
-                "originurl": "https://img.example.com/poster.png",
-                "image_alt": "Poster alt",
-            }
+            assert "structuredContent" not in result
             assert upstream.requests[-1]["body"] == expected_body
 
         assert len(upstream.requests) == 2
@@ -305,9 +263,8 @@ def test_stdio_image_search_url_region_raw_and_base64_paths() -> None:
         )
         compact_result = tool_result(compact_response)
         assert compact_result.get("isError", False) is False
-        assert compact_result["structuredContent"]["sources"][0]["image"]["url"] == (
-            "https://img.example.com/temporary-original"
-        )
+        assert "structuredContent" not in compact_result
+        assert "https://img.example.com/temporary-original" in tool_text(compact_response)
         assert [block["type"] for block in compact_result["content"]] == ["text"]
 
         assert len(upstream.requests) == 2
@@ -509,7 +466,7 @@ def test_stdio_image_compact_malformed_success_is_sanitized() -> None:
         assert "secret-marker" not in text
         assert "origin-secret" not in text
         assert "https://" not in text
-        assert "structuredContent" not in result or not result["structuredContent"]
+        assert "structuredContent" not in result
         assert len(upstream.requests) == 1
 
 
