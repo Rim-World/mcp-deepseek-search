@@ -4,6 +4,23 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+### Added
+
+- `FastMCP` 服务端新增简洁英文 `instructions`，说明三个工具的协作分工。
+- 三个工具统一声明标准 MCP `ToolAnnotations`（`readOnlyHint=true`、`destructiveHint=false`、`idempotentHint=true`、`openWorldHint=true`）及规范 `title`（`DeepSeek Web Search`、`DeepSeek Web Fetch`、`DeepSeek Image Search`）。
+- `deepseek_fetch` 新增 `max_length`（1～1,000,000，默认 `200000`，参考开源 DSH `web_fetch` 上限）、`start_index`（默认 `0` 分段续读）与 `response_format`（默认 `compact`、可选 `raw`）。
+- 新增经 FastMCP `lifespan` 管理的事件循环感知共享 `httpx2.AsyncClient` 连接池，跨请求复用 TCP/TLS 长连接并在退出时关闭。
+
+### Changed
+
+- **默认抓取返回变更：** `deepseek_fetch` 默认返回单文本 `compact` Markdown（带抓取 URL、可选标题、`External web content follows.` 提示头与含下一偏移量的截断尾注，不向 `structuredContent` 重复复制正文）；依赖原始 JSON 的调用方请显式传 `response_format="raw"`。
+- 重写三个工具与参数的描述为简洁、宿主中立的英文，清除工具清单中残留的 `DSH`、「阶段 A」、环境变量配置与计费说明，降低模型每轮上下文开销。
+- 参数校验中间件改用 Pydantic `errors(include_input=False)` 提取已声明参数的路径与规则说明，隐藏用户输入值与未知额外键名，在保持零泄露的前提下改善模型自我纠错。
+- README 移除继承自上游、与本 fork 本地 stdio 形态无关的魔搭托管网关排查段落，并同步 0.4.0 行为。
+- 版本升为 `0.4.0`；Python 最低版本与直接依赖不变。
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

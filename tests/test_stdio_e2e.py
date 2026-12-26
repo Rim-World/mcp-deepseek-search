@@ -41,7 +41,7 @@ def string_branch(property_schema: dict[str, Any]) -> dict[str, Any]:
 def test_stdio_initialize_version_tools_and_input_schemas() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.3.0"
+        assert initialization["serverInfo"]["version"] == "0.4.0"
         assert initialization["protocolVersion"] == "2025-06-18"
 
         tools = client.list_tools()
@@ -81,7 +81,7 @@ def test_stdio_initialize_version_tools_and_input_schemas() -> None:
 
         fetch_input = by_name["deepseek_fetch"]["inputSchema"]
         fetch_props = fetch_input["properties"]
-        assert set(fetch_props) == {"url"}
+        assert set(fetch_props) == {"url", "max_length", "start_index", "response_format"}
         assert fetch_input["required"] == ["url"]
         assert fetch_props["url"]["minLength"] == 1
         assert fetch_props["url"]["maxLength"] == 8192
@@ -122,7 +122,10 @@ def test_stdio_search_and_fetch_success_paths() -> None:
         }
 
         upstream.enqueue(StubReply(200, SUCCESS_FETCH))
-        response = client.call_tool("deepseek_fetch", {"url": "https://example.com/a?x=1"})
+        response = client.call_tool(
+            "deepseek_fetch",
+            {"url": "https://example.com/a?x=1", "response_format": "raw"},
+        )
         result = tool_result(response)
         assert result.get("isError", False) is False
         assert result["structuredContent"] == SUCCESS_FETCH

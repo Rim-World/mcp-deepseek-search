@@ -107,8 +107,11 @@ def invoke_search(**overrides: Any) -> dict[str, Any]:
     return asyncio.run(server.deepseek_search(**arguments))
 
 
-def invoke_fetch(url: str) -> dict[str, Any]:
-    return asyncio.run(server.deepseek_fetch(url))
+def invoke_fetch(url: str, **overrides: Any) -> Any:
+    # 保留旧用例的 raw 兼容断言；新默认 compact 见 test_core_improvements_040.py。
+    arguments: dict[str, Any] = {"response_format": "raw"}
+    arguments.update(overrides)
+    return asyncio.run(server.deepseek_fetch(url, **arguments))
 
 
 @pytest.mark.parametrize("operation", ["search", "fetch"])
