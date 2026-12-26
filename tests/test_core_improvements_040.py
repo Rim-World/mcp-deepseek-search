@@ -30,7 +30,7 @@ def make_response(
 def test_stdio_040_instructions_annotations_and_lean_host_neutral_tools_list() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.5.0"
+        assert initialization["serverInfo"]["version"] == "0.6.0"
         instructions = initialization.get("instructions")
         assert isinstance(instructions, str) and len(instructions.strip()) >= 20
         assert "deepseek_search" in instructions
@@ -132,7 +132,7 @@ def test_fetch_compact_truncates_and_paginates_to_completion(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
-    long_body = "".join(f"[chunk-{i:03d}]" for i in range(120))  # 1320 chars
+    long_body = "".join(f"[chunk-{i:05d}]" for i in range(3000))  # 39000 chars
 
     async def fake_post(
         url: str,
@@ -146,10 +146,10 @@ def test_fetch_compact_truncates_and_paginates_to_completion(
     monkeypatch.setattr(server, "_post_once", fake_post)
 
     first = asyncio.run(
-        server.deepseek_fetch("https://example.com/long", max_length=450, start_index=0)
+        server.deepseek_fetch("https://example.com/long", max_length=20_000, start_index=0)
     )
     first_text = first.content[0].text
-    assert len(first_text) <= 450
+    assert server._utf16_units(first_text) <= 20_000
     assert "Content truncated" in first_text
     assert "start_index=" in first_text
 
@@ -164,11 +164,11 @@ def test_fetch_compact_truncates_and_paginates_to_completion(
 
     second = asyncio.run(
         server.deepseek_fetch(
-            "https://example.com/long", max_length=5000, start_index=next_offset
+            "https://example.com/long", max_length=50_000, start_index=next_offset
         )
     )
     second_text = second.content[0].text
-    assert len(second_text) <= 5000
+    assert server._utf16_units(second_text) <= 50_000
     assert "Content truncated" not in second_text
     assert long_body[next_offset:] in second_text
 
@@ -188,16 +188,17 @@ def test_fetch_compact_default_200k_dsh_cap(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(server, "_post_once", fake_post)
     result = asyncio.run(server.deepseek_fetch("https://example.com/huge"))
     text = result.content[0].text
-    assert len(text) <= 200_000
+    assert server._utf16_units(text) <= 200_000
     assert "Content truncated" in text
     assert "start_index=" in text
 
 
-@pytest.mark.parametrize("tiny_limit", [1, 15, 50, 120])
-def test_fetch_compact_tiny_max_length_never_exceeds_bound(
+@pytest.mark.parametrize("tiny_limit", [1, 15, 50, 120, 19_999])
+def test_fetch_compact_tiny_max_length_is_rejected_without_outbound(
     tiny_limit: int, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    calls = 0
 
     async def fake_post(
         url: str,
@@ -205,14 +206,16 @@ def test_fetch_compact_tiny_max_length_never_exceeds_bound(
         payload: dict[str, Any],
         deadline: float,
     ) -> server._HTTPResponse:
+        nonlocal calls
+        calls += 1
         return make_response(200, {"title": "Tiny", "content": "X" * 500})
 
     monkeypatch.setattr(server, "_post_once", fake_post)
-    result = asyncio.run(
-        server.deepseek_fetch("https://example.com/tiny", max_length=tiny_limit)
-    )
-    text = result.content[0].text
-    assert len(text) <= tiny_limit
+    with pytest.raises(ToolError, match="between 20000 and 1000000"):
+        asyncio.run(
+            server.deepseek_fetch("https://example.com/tiny", max_length=tiny_limit)
+        )
+    assert calls == 0
 
 
 def test_fetch_compact_start_index_past_end_is_graceful(
@@ -278,7 +281,7 @@ def test_fetch_raw_mode_passthrough_and_invalid_params_rejected(
     monkeypatch.setattr(server, "_post_once", fake_post)
     out = asyncio.run(
         server.deepseek_fetch(
-            "https://example.com/raw", max_length=10, start_index=50, response_format="raw"
+            "https://example.com/raw", max_length=20_000, start_index=50, response_format="raw"
         )
     )
     assert out == raw_payload
@@ -287,10 +290,11 @@ def test_fetch_raw_mode_passthrough_and_invalid_params_rejected(
     for bad_kwargs in (
         {"response_format": "markdown"},
         {"max_length": 0},
+        {"max_length": 19_999},
         {"max_length": 1_000_001},
         {"max_length": True},
         {"start_index": -1},
-        {"start_index": 10_000_001},
+        {"start_index": server.FETCH_MAX_START_INDEX + 1},
         {"start_index": False},
     ):
         with pytest.raises(ToolError):
@@ -366,18 +370,24 @@ def test_fetch_compact_oversized_title_cannot_evict_notice_or_body(
         payload: dict[str, Any],
         deadline: float,
     ) -> server._HTTPResponse:
-        return make_response(200, {"title": huge_title, "content": "REAL_PAGE_BODY"})
+        return make_response(
+            200,
+            {"title": huge_title, "content": "REAL_PAGE_BODY" * 5000},
+        )
 
     monkeypatch.setattr(server, "_post_once", fake_post)
-    result = asyncio.run(server.deepseek_fetch("https://example.com/huge-title", max_length=800))
+    result = asyncio.run(
+        server.deepseek_fetch("https://example.com/huge-title", max_length=20_000)
+    )
     text = result.content[0].text
-    assert len(text) <= 800
+    assert server._utf16_units(text) <= 20_000
     assert server.EXTERNAL_WEB_CONTENT_NOTICE in text
     assert "REAL_PAGE_BODY" in text
+    assert "start_index=" in text
 
 
 def test_stdio_fetch_compact_wire_single_channel_and_pagination() -> None:
-    long_body = "".join(f"[p-{i:03d}]" for i in range(150))  # 1050 chars
+    long_body = "".join(f"[p-{i:04d}]" for i in range(4000))  # 32000 chars
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         client.initialize()
         upstream.enqueue(
@@ -386,13 +396,13 @@ def test_stdio_fetch_compact_wire_single_channel_and_pagination() -> None:
         )
         r1 = client.call_tool(
             "deepseek_fetch",
-            {"url": "https://example.com/wire", "max_length": 450},
+            {"url": "https://example.com/wire", "max_length": 20_000},
         )
         res1 = tool_result(r1)
         assert res1.get("isError", False) is False
         assert "structuredContent" not in res1 or not res1["structuredContent"]
         t1 = tool_text(r1)
-        assert len(t1) <= 450
+        assert server._utf16_units(t1) <= 20_000
         assert "Fetched https://example.com/wire" in t1
         assert "Title: Wire Title" in t1
         assert server.EXTERNAL_WEB_CONTENT_NOTICE in t1
@@ -407,7 +417,7 @@ def test_stdio_fetch_compact_wire_single_channel_and_pagination() -> None:
 
         r2 = client.call_tool(
             "deepseek_fetch",
-            {"url": "https://example.com/wire", "max_length": 5000, "start_index": next_offset},
+            {"url": "https://example.com/wire", "max_length": 50_000, "start_index": next_offset},
         )
         res2 = tool_result(r2)
         assert res2.get("isError", False) is False

@@ -6,7 +6,7 @@
 
 把 [DeepSeek 网页搜索、图片搜索与网页抓取接口](https://api-docs.deepseek.com/zh-cn/guides/search) 封装为标准本地 stdio MCP 服务，让任何支持 MCP 的客户端（Claude Desktop、Claude Code、Cursor、DeepSeek Harness 等）直接使用**联网搜索**、**图片搜索**与**网页抓取**。
 
-本仓库是 [`weigu77/deepseek-scout-mcp`](https://github.com/weigu77/deepseek-scout-mcp) 的 fork，当前版本 **0.5.0**。三个工具均声明标准 MCP `ToolAnnotations` 与全局 `instructions`，默认 `compact` 模式统一返回单文本有界 Markdown（避免跨宿主通道分裂与重复占用上下文），`raw` 模式原样返回完整上游 JSON。
+本仓库是 [`weigu77/deepseek-scout-mcp`](https://github.com/weigu77/deepseek-scout-mcp) 的 fork，当前版本 **0.6.0**。三个工具均声明标准 MCP `ToolAnnotations` 与全局 `instructions`，默认 `compact` 模式统一返回单文本有界 Markdown（减少重复上下文占用），`raw` 模式原样返回完整上游 JSON。单文本是本项目选择的输出契约；各宿主如何展示或校验仍由客户端决定。
 
 ## 服务配置
 
@@ -53,7 +53,7 @@ DEEPSEEK_API_KEY=sk-xxxx deepseek-scout-mcp
 
 三个工具采用统一的 `response_format` 契约：
 
-- `compact`（默认）：单文本有界 Markdown（不含 `structuredContent`），所有 MCP 客户端向模型展示一致的精简结果。
+- `compact`（默认）：单文本有界 Markdown（不含 `structuredContent`），作为本项目的精简输出契约；宿主可以按自身规则展示文本。
 - `raw`：原样返回完整上游 JSON 对象（同时填充 `content` 与 `structuredContent`），适合程序化解析、查看完整正文或排错。
 
 ### 1. `deepseek_search`
@@ -81,13 +81,13 @@ DEEPSEEK_API_KEY=sk-xxxx deepseek-scout-mcp
 
 ### 2. `deepseek_fetch`
 
-抓取单个网页并转为 Markdown 正文。`compact` 模式默认将渲染后的总输出限制在 `200000` 字符以内，开头附带抓取地址、可选标题与外部内容防注入提示，超长时在尾部给出下一次调用所需的 `start_index=<N>` 提示。
+抓取单个网页并转为 Markdown 正文。`compact` 模式按 UTF-16 码元计长，默认将渲染后的总输出限制在 `200000` 个码元以内。输出先给出外部内容防注入提示，再给出抓取地址与可选标题；超长时在尾部给出下一次调用所需的 `start_index=<N>`（UTF-16 码元偏移）。`max_length` 最小为 `20000`，保证最长合法 URL、限长标题、提示、正文与分页尾注都能容纳。`start_index` 若落在代理对中间，从下一个完整字符开始。
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `url` | string | 是 | — | 网页地址（1 至 8192 字符，须为含主机的 HTTP/HTTPS URL，不含用户名密码、空白或控制字符） |
-| `max_length` | integer | 否 | `200000` | `compact` 模式渲染总字符上限（1 至 1,000,000） |
-| `start_index` | integer | 否 | `0` | `compact` 模式正文起始偏移量（0 至 10,000,000），用于分段续读 |
+| `max_length` | integer | 否 | `200000` | `compact` 模式渲染总长上限，单位为 UTF-16 码元（20,000 至 1,000,000） |
+| `start_index` | integer | 否 | `0` | `compact` 模式正文起始偏移量，单位为 UTF-16 码元（0 至 16,777,216），用于分段续读 |
 | `response_format` | string | 否 | `"compact"` | `"compact"` 或 `"raw"` |
 
 ### 3. `deepseek_image_search`
@@ -123,12 +123,12 @@ DEEPSEEK_API_KEY=sk-xxxx deepseek-scout-mcp
 | `402` | 账号余额不足 |
 | `403` | Fetch 请求被安全策略拒绝 |
 | `404` | Fetch 未获取到可用正文（如目标站点拦截或不支持的内容类型） |
-| `408` / `429` / `5xx` | 超时、触发限速或服务端错误；最多尝试 3 次并按 `Retry-After`（上限 30 秒）或指数退避重试 |
+| `408` / `429` / `5xx` | 请求超时、触发限速或服务端错误；最多尝试 3 次并按合法 `Retry-After` 或指数退避重试；需要等待超过 30 秒时不再重试 |
 
 运行约束与官方费率（详见[官方文档](https://api-docs.deepseek.com/zh-cn/guides/search)）：
 
-- **超时与体积**：连接超时 10 秒、读取超时 60 秒、单次工具调用总时限 120 秒；响应体原始流与解码后均限 16 MiB；读超时等结果未确认的失败不自动重发，支持 MCP 取消通知与 stdin 断连中止。
-- **限速**：单进程内按 DeepSeek 官方限额独立限速——Search（文本与图片共用）**100 QPS**、Fetch **25 QPS**，并限制最多 8 个在途 HTTP 请求；超额立即返回错误，不排队。
+- **超时与体积**：连接超时 10 秒、读取超时 60 秒、单次工具调用总时限 120 秒；响应体原始流与解码后均限 16 MiB。发送前的连接超时可按规则重试；读超时、写超时等结果未确认的失败不自动重发，支持 MCP 取消通知与 stdin 断连中止。
+- **限速**：单进程内按 DeepSeek 官方端点配额执行 1 秒滑动窗口：Search（文本与图片共用）**100 QPS**、Fetch **25 QPS**；最多 8 个在途 HTTP 尝试。每个实际 HTTP 尝试（含重试）发送前扣一项额度，超额立即返回错误且不排队。参数校验失败、缺少 Key 或未知工具不占额度；被限流拒绝的尝试不占额度。
 - **计费**：Search（文本与图片同价）与 Fetch 均为 **5 元 / 1000 次**，仅对 HTTP `200` 且返回有效内容的请求计费，与 `count` 无关。
 
 ## 安全边界

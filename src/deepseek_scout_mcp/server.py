@@ -37,7 +37,7 @@ from fastmcp.tools import ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 logger = logging.getLogger(__name__)
 
@@ -59,9 +59,10 @@ MAX_CONCURRENT_REQUESTS = 8
 SEARCH_COMPACT_MAX_RESULTS = 10
 SEARCH_SUMMARY_MAX_UTF16_UNITS = 800
 FETCH_DEFAULT_MAX_LENGTH = 200_000
+FETCH_MIN_MAX_LENGTH = 20_000
 FETCH_MAX_LENGTH_LIMIT = 1_000_000
-FETCH_MAX_START_INDEX = 10_000_000
-FETCH_TITLE_MAX_CHARS = 300
+FETCH_MAX_START_INDEX = MAX_RESPONSE_BYTES
+FETCH_TITLE_MAX_UTF16_UNITS = 300
 IMAGE_INPUT_MAX_BYTES = 32 * 1024 * 1024
 IMAGE_BASE64_MAX_CHARS = ((IMAGE_INPUT_MAX_BYTES + 2) // 3) * 4
 IMAGE_REQUEST_MAX_BYTES = 48 * 1024 * 1024
@@ -74,9 +75,6 @@ _SERVER_INSTRUCTIONS = (
     "and deepseek_image_search for text-to-image or image-to-image search."
 )
 _SEARCH_CITATION_FOOTER = "Cite the relevant URLs above as markdown links in your answer."
-_FETCH_SHORT_TRUNCATION_FOOTER = (
-    "\n\n(Content truncated. Fetch a more specific URL or section for the full text.)"
-)
 _TEMP_IMAGE_FOOTER = (
     "Temporary image links expire after 7 days. "
     "Cite the relevant source pages above as markdown links in your answer."
@@ -101,7 +99,7 @@ _JS_WHITESPACE_RE = re.compile(f"[{re.escape(_JS_WHITESPACE)}]+")
 
 
 class SlidingWindowRateLimiter:
-    """进程内的精确滚动窗口限流器，按端点 QPS 额度执行。"""
+    """进程内的精确滚动窗口限流器，按端点 HTTP 尝试额度执行。"""
 
     def __init__(
         self,
@@ -129,7 +127,7 @@ class SlidingWindowRateLimiter:
         self._lock = threading.Lock()
 
     def try_acquire(self) -> tuple[bool, float]:
-        """接受一次调用；拒绝时返回最早额度释放前的大致等待秒数。"""
+        """接受一次 HTTP 尝试；拒绝时返回最早额度释放前的大致等待秒数。"""
         with self._lock:
             now = self._clock()
             cutoff = now - self.window_seconds
@@ -282,28 +280,8 @@ def _format_validation_error(exc: Exception) -> str:
     return f"{prefix}{_brief_text('; '.join(parts), budget)}{suffix}"
 
 
-class _ToolRateLimitMiddleware(Middleware):
+class _ToolArgumentsMiddleware(Middleware):
     async def on_call_tool(self, context: Any, call_next: Any) -> Any:
-        tool_name = getattr(getattr(context, "message", None), "name", None)
-        limiter: SlidingWindowRateLimiter | None
-        if tool_name in {"deepseek_search", "deepseek_image_search"}:
-            limiter = _SEARCH_RATE_LIMITER
-            scope = "search tools"
-        elif tool_name == "deepseek_fetch":
-            limiter = _FETCH_RATE_LIMITER
-            scope = "deepseek_fetch"
-        else:
-            limiter = None
-            scope = ""
-        if limiter is not None:
-            allowed, retry_after = limiter.try_acquire()
-            if not allowed:
-                unit = "second" if limiter.window_seconds == 1 else "seconds"
-                raise ToolError(
-                    f"Server tool rate limit exceeded for {scope}: at most "
-                    f"{limiter.max_calls} calls per {limiter.window_seconds:g} {unit}. "
-                    f"Retry after {retry_after:.2f} seconds."
-                )
         try:
             return await call_next(context)
         except (FastMCPValidationError, ValidationError) as exc:
@@ -317,7 +295,7 @@ mcp = FastMCP(
     version=__version__,
     instructions=_SERVER_INSTRUCTIONS,
     lifespan=_server_lifespan,
-    middleware=[_ToolRateLimitMiddleware()],
+    middleware=[_ToolArgumentsMiddleware()],
     strict_input_validation=True,
 )
 
@@ -639,7 +617,7 @@ async def _post_once(
 
 
 async def _request_json(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """唯一 HTTP 入口：全局并发/时限控制、有限重试、错误映射与 JSON 校验。"""
+    """唯一 HTTP 入口：逐尝试端点限流、并发/时限控制、有限重试与错误映射。"""
     headers = _headers()
     url = f"{DEEPSEEK_BASE_URL}{endpoint}"
     deadline = time.monotonic() + CALL_DEADLINE_SECONDS
@@ -656,7 +634,10 @@ async def _request_json(endpoint: str, payload: dict[str, Any]) -> dict[str, Any
                 f"Too many concurrent DeepSeek API requests: the per-process limit is "
                 f"{MAX_CONCURRENT_REQUESTS}; retry later"
             )
+        response: _HTTPResponse | None = None
+        connect_failure: tuple[str, str] | None = None
         try:
+            _acquire_endpoint_rate_limit(endpoint)
             try:
                 response = await _post_once(url, headers, payload, deadline)
             except _CallDeadlineExceeded:
@@ -670,23 +651,7 @@ async def _request_json(endpoint: str, payload: dict[str, Any]) -> dict[str, Any
                         f"DeepSeek API request failed after {attempt} attempts: "
                         f"{type(exc).__name__}: {_brief_text(str(exc))}"
                     ) from exc
-                delay = _retry_delay(attempt)
-                remaining = deadline - time.monotonic()
-                if delay >= remaining:
-                    raise ToolError(
-                        f"DeepSeek API call cannot retry after {type(exc).__name__}: "
-                        f"the {delay:g}s wait exceeds the remaining {max(0.0, remaining):.2f}s "
-                        f"of the {CALL_DEADLINE_SECONDS:g}s total deadline"
-                    ) from exc
-                logger.warning(
-                    "DeepSeek API connection error %s; retrying in %.2f s (attempt %s/%s)",
-                    type(exc).__name__,
-                    delay,
-                    attempt,
-                    MAX_ATTEMPTS,
-                )
-                await _sleep(delay)
-                continue
+                connect_failure = (type(exc).__name__, _brief_text(str(exc)))
             except httpx2.RequestError as exc:
                 raise ToolError(
                     f"DeepSeek API request ended with an unconfirmed outcome on attempt "
@@ -695,6 +660,29 @@ async def _request_json(endpoint: str, payload: dict[str, Any]) -> dict[str, Any
                 ) from exc
         finally:
             _HTTP_IN_FLIGHT.leave()
+
+        if connect_failure is not None:
+            error_name, error_detail = connect_failure
+            delay = _retry_delay(attempt)
+            remaining = deadline - time.monotonic()
+            if delay >= remaining:
+                raise ToolError(
+                    f"DeepSeek API call cannot retry after {error_name}: "
+                    f"the {delay:g}s wait exceeds the remaining {max(0.0, remaining):.2f}s "
+                    f"of the {CALL_DEADLINE_SECONDS:g}s total deadline"
+                )
+            logger.warning(
+                "DeepSeek API connection error %s (%s); retrying in %.2f s (attempt %s/%s)",
+                error_name,
+                error_detail,
+                delay,
+                attempt,
+                MAX_ATTEMPTS,
+            )
+            await _sleep(delay)
+            continue
+        if response is None:
+            raise ToolError("DeepSeek API request ended without a response")
 
         status = response.status_code
         if not 200 <= status < 300:
@@ -741,6 +729,27 @@ async def _request_json(endpoint: str, payload: dict[str, Any]) -> dict[str, Any
     raise ToolError("DeepSeek API request failed without a response")
 
 
+def _acquire_endpoint_rate_limit(endpoint: str) -> None:
+    """Acquire one token for the endpoint immediately before an HTTP attempt."""
+    if endpoint == "/v1/tools/search":
+        limiter = _SEARCH_RATE_LIMITER
+        scope = "Search endpoint"
+    elif endpoint == "/v1/tools/fetch":
+        limiter = _FETCH_RATE_LIMITER
+        scope = "Fetch endpoint"
+    else:
+        raise RuntimeError(f"unexpected endpoint for rate limiting: {endpoint}")
+    allowed, retry_after = limiter.try_acquire()
+    if not allowed:
+        unit = "second" if limiter.window_seconds == 1 else "seconds"
+        attempt_unit = "attempt" if limiter.max_calls == 1 else "attempts"
+        raise ToolError(
+            f"Server rate limit exceeded for the {scope}: at most "
+            f"{limiter.max_calls} HTTP {attempt_unit} per {limiter.window_seconds:g} {unit}. "
+            f"Retry after {retry_after:.2f} seconds."
+        )
+
+
 def _invalid_search_response() -> ToolError:
     return ToolError(
         "DeepSeek Search API returned HTTP 200, but the search response does not "
@@ -758,6 +767,48 @@ def _truncate_utf16_without_splitting_pair(text: str, max_units: int) -> str:
     if prefix and 0xD800 <= int.from_bytes(prefix[-2:], "little") <= 0xDBFF:
         prefix = prefix[:-2]
     return prefix.decode("utf-16-le", "surrogatepass")
+
+
+def _utf16_units(text: str) -> int:
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _compact_utf16_title(value: object, max_units: int) -> str:
+    """Collapse whitespace and bound a title by UTF-16 code units."""
+    text = " ".join(str(value).split())
+    if _utf16_units(text) <= max_units:
+        return text
+    if max_units <= 3:
+        return _truncate_utf16_without_splitting_pair(text, max_units)
+    return (
+        _truncate_utf16_without_splitting_pair(text, max_units - 3) + "..."
+    )
+
+
+def _clamp_utf16_start(encoded: bytes, start_units: int) -> int:
+    """Clamp a UTF-16 offset and advance out of the middle of a surrogate pair."""
+    total_units = len(encoded) // 2
+    start = max(0, min(start_units, total_units))
+    if 0 < start < total_units:
+        previous = int.from_bytes(encoded[2 * (start - 1) : 2 * start], "little")
+        if 0xD800 <= previous <= 0xDBFF:
+            start += 1
+    return start
+
+
+def _slice_utf16(
+    encoded: bytes, start_units: int, max_units: int | None = None
+) -> tuple[str, int, int]:
+    """Decode a UTF-16 range without splitting pairs; return text, start and units."""
+    total_units = len(encoded) // 2
+    start = _clamp_utf16_start(encoded, start_units)
+    end = total_units if max_units is None else min(total_units, start + max(0, max_units))
+    if start < end < total_units:
+        last_unit = int.from_bytes(encoded[2 * (end - 1) : 2 * end], "little")
+        if 0xD800 <= last_unit <= 0xDBFF:
+            end -= 1
+    decoded = encoded[2 * start : 2 * end].decode("utf-16-le", "surrogatepass")
+    return decoded, start, end - start
 
 
 def _bounded_search_summary(summary: str) -> str | None:
@@ -1228,10 +1279,11 @@ def _validate_fetch_mode(response_format: str, max_length: int, start_index: int
     if (
         isinstance(max_length, bool)
         or not isinstance(max_length, int)
-        or not 1 <= max_length <= FETCH_MAX_LENGTH_LIMIT
+        or not FETCH_MIN_MAX_LENGTH <= max_length <= FETCH_MAX_LENGTH_LIMIT
     ):
         raise ToolError(
-            f"max_length must be an integer between 1 and {FETCH_MAX_LENGTH_LIMIT}"
+            f"max_length must be an integer between {FETCH_MIN_MAX_LENGTH} and "
+            f"{FETCH_MAX_LENGTH_LIMIT}"
         )
     if (
         isinstance(start_index, bool)
@@ -1258,7 +1310,7 @@ def _format_compact_fetch(
     max_length: int,
     start_index: int,
 ) -> str:
-    """Render fetched Markdown bounded to max_length with start_index pagination."""
+    """Render bounded UTF-16 Markdown with UTF-16 start_index pagination."""
     content = data.get("content")
     if not isinstance(content, str):
         raise _invalid_fetch_response()
@@ -1268,45 +1320,54 @@ def _format_compact_fetch(
 
     header_lines = [f"Fetched {url}"]
     if title:
-        title_clean = _brief_text(title, FETCH_TITLE_MAX_CHARS)
+        title_clean = _compact_utf16_title(title, FETCH_TITLE_MAX_UTF16_UNITS)
         if title_clean:
             header_lines.append(f"Title: {title_clean}")
-    header = "\n".join(header_lines) + f"\n\n{EXTERNAL_WEB_CONTENT_NOTICE}\n\n"
+    header = (
+        f"{EXTERNAL_WEB_CONTENT_NOTICE}\n\n"
+        + "\n".join(header_lines)
+        + "\n\n"
+    )
+    encoded = content.encode("utf-16-le", "surrogatepass")
+    total_units = len(encoded) // 2
+    actual_start = _clamp_utf16_start(encoded, start_index)
+    header_units = _utf16_units(header)
 
-    total_chars = len(content)
-    if start_index > 0 and start_index >= total_chars:
+    if total_units == 0 and start_index == 0:
+        return header
+
+    if actual_start >= total_units:
+        reported_start = start_index if start_index >= total_units else actual_start
         end_note = (
-            f"(start_index {start_index} is at or past the end of content "
-            f"({total_chars} characters).)"
+            f"(start_index {reported_start} is at or past the end of content "
+            f"({total_units} UTF-16 code units).)"
         )
-        full_end = f"{header}{end_note}"
-        return full_end if len(full_end) <= max_length else full_end[:max_length]
+        return f"{header}{end_note}"
 
-    remaining = content[start_index:]
-    full = f"{header}{remaining}"
-    if len(full) <= max_length:
-        return full
+    remaining_units = total_units - actual_start
+    if header_units + remaining_units <= max_length:
+        remaining = encoded[2 * actual_start :].decode("utf-16-le", "surrogatepass")
+        return f"{header}{remaining}"
 
     def _pagination_footer(next_index: int) -> str:
         return (
-            f"\n\n(Content truncated at character {next_index} of {total_chars}. "
+            f"\n\n(Content truncated at UTF-16 offset {next_index} of {total_units}. "
             f"Call deepseek_fetch with start_index={next_index} to continue reading, "
             "or fetch a more specific URL.)"
         )
 
-    worst_footer_len = len(_pagination_footer(total_chars))
-    body_budget = max_length - len(header) - worst_footer_len
-    if body_budget > 0:
-        chunk = remaining[:body_budget]
-        next_index = start_index + len(chunk)
-        return f"{header}{chunk}{_pagination_footer(next_index)}"
-
-    if max_length < len(_FETCH_SHORT_TRUNCATION_FOOTER):
-        return full[:max_length]
-    return (
-        f"{full[:max_length - len(_FETCH_SHORT_TRUNCATION_FOOTER)]}"
-        f"{_FETCH_SHORT_TRUNCATION_FOOTER}"
+    worst_footer_units = _utf16_units(_pagination_footer(total_units))
+    body_budget = max_length - header_units - worst_footer_units
+    if body_budget <= 0:
+        raise ToolError(
+            f"max_length is too small for the fetch header and pagination footer; "
+            f"use at least {FETCH_MIN_MAX_LENGTH}"
+        )
+    chunk, actual_start, consumed_units = _slice_utf16(
+        encoded, actual_start, body_budget
     )
+    next_index = actual_start + consumed_units
+    return f"{header}{chunk}{_pagination_footer(next_index)}"
 
 
 @mcp.tool(
@@ -1387,8 +1448,8 @@ async def deepseek_search(
 @mcp.tool(
     name="deepseek_fetch",
     description=(
-        "Fetch a webpage as Markdown via DeepSeek. Compact caps output at "
-        "max_length (200000) with start_index pagination; use raw for full JSON."
+        "Fetch a webpage as Markdown. Compact uses max_length UTF-16 units "
+        "(default 200000, min 20000) and start_index paging; raw returns full JSON."
     ),
     annotations=ToolAnnotations(
         title="DeepSeek Web Fetch",
@@ -1410,9 +1471,9 @@ async def deepseek_fetch(
     max_length: Annotated[
         int,
         Field(
-            ge=1,
+            ge=FETCH_MIN_MAX_LENGTH,
             le=FETCH_MAX_LENGTH_LIMIT,
-            description="Max chars in compact output.",
+            description="Max UTF-16 code units in compact output.",
         ),
     ] = FETCH_DEFAULT_MAX_LENGTH,
     start_index: Annotated[
@@ -1420,7 +1481,7 @@ async def deepseek_fetch(
         Field(
             ge=0,
             le=FETCH_MAX_START_INDEX,
-            description="Char offset for pagination.",
+            description="UTF-16 offset for pagination.",
         ),
     ] = 0,
     response_format: Annotated[

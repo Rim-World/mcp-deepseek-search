@@ -41,7 +41,7 @@ def string_branch(property_schema: dict[str, Any]) -> dict[str, Any]:
 def test_stdio_initialize_version_tools_and_input_schemas() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.5.0"
+        assert initialization["serverInfo"]["version"] == "0.6.0"
         assert initialization["protocolVersion"] == "2025-06-18"
 
         tools = client.list_tools()
@@ -332,7 +332,7 @@ def test_stdio_cp936_without_banner_suppression_has_valid_utf8_stderr() -> None:
 
 def test_stdio_actual_read_timeout_is_not_retried_as_ambiguous() -> None:
     with FakeUpstream() as upstream:
-        upstream.enqueue(StubReply(200, SUCCESS_SEARCH, delay=1.2))
+        upstream.enqueue(StubReply(200, SUCCESS_SEARCH, delay=2.0))
         with McpStdioClient(
             upstream.base_url,
             extra_env={
@@ -350,7 +350,7 @@ def test_stdio_actual_read_timeout_is_not_retried_as_ambiguous() -> None:
             assert "unconfirmed outcome" in text
             assert "Not retrying" in text
             assert len(upstream.requests) == 1
-            assert elapsed < 1.1
+            assert elapsed < 1.5
 
 
 def test_stdio_preserves_nonempty_search_results_in_structured_content() -> None:

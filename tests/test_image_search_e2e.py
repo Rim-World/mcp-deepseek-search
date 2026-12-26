@@ -84,7 +84,7 @@ def max_length(property_schema: dict[str, Any]) -> int:
 def test_stdio_image_search_schema_and_default_compact_returns_only_text_links() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.5.0"
+        assert initialization["serverInfo"]["version"] == "0.6.0"
         tools = client.list_tools()
         assert [tool["name"] for tool in tools] == [
             "deepseek_search",

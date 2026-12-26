@@ -63,7 +63,7 @@ FETCH_PAYLOAD: dict[str, Any] = {
 def test_050_license_reverted_to_pure_mit_preserving_upstream() -> None:
     pyproject = tomllib.loads((SRC_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project = pyproject["project"]
-    assert project["version"] == "0.5.0"
+    assert project["version"] == "0.6.0"
     assert project["license"] == "MIT"
     assert project["license-files"] == ["LICENSE"]
 
@@ -74,7 +74,7 @@ def test_050_license_reverted_to_pure_mit_preserving_upstream() -> None:
 
 
 def test_050_official_per_endpoint_qps_rate_limit_constants_and_guards() -> None:
-    assert server.__version__ == "0.5.0"
+    assert server.__version__ == "0.6.0"
     assert server.SEARCH_RATE_LIMIT_QPS == 100
     assert server.FETCH_RATE_LIMIT_QPS == 25
     assert server.RATE_LIMIT_WINDOW_SECONDS == 1.0
@@ -151,8 +151,8 @@ def test_050_stdio_search_and_fetch_rate_limits_are_independent_and_unknown_tool
             assert s1.get("isError", False) is False
             assert s2.get("isError", False) is False
             assert s3.get("isError") is True
-            assert "for search tools" in s3_text
-            assert "2 calls per 1 second." in s3_text
+            assert "for the Search endpoint" in s3_text
+            assert "2 HTTP attempts per 1 second." in s3_text
 
             # Fetch has its own independent bucket (limit=1 per 1 second).
             f1 = tool_result(client.call_tool("deepseek_fetch", {"url": "https://example.com/1"}))
@@ -161,8 +161,8 @@ def test_050_stdio_search_and_fetch_rate_limits_are_independent_and_unknown_tool
             f2_text = tool_text(f2_resp)
             assert f1.get("isError", False) is False
             assert f2.get("isError") is True
-            assert "for deepseek_fetch" in f2_text
-            assert "1 calls per 1 second." in f2_text
+            assert "for the Fetch endpoint" in f2_text
+            assert "1 HTTP attempt per 1 second." in f2_text
             assert len(upstream.requests) == 3
 
             # Both buckets recover after window elapses.
@@ -177,7 +177,7 @@ def test_050_stdio_search_and_fetch_rate_limits_are_independent_and_unknown_tool
 def test_050_stdio_single_channel_compact_and_lean_tools_list() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.5.0"
+        assert initialization["serverInfo"]["version"] == "0.6.0"
 
         tools = client.list_tools()
         assert [tool["name"] for tool in tools] == [
@@ -310,7 +310,7 @@ def test_050_readme_is_concise_mit_and_matches_single_channel_contract() -> None
     readme_text = (SRC_ROOT / "README.md").read_text(encoding="utf-8")
     lines = readme_text.splitlines()
     assert len(lines) <= 220, f"README still too verbose: {len(lines)} lines"
-    assert "0.5.0" in readme_text
+    assert "0.6.0" in readme_text
     assert "MITNC" not in readme_text
     assert "MIT" in readme_text
     assert "weigu77" in readme_text
