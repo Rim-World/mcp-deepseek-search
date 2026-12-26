@@ -4,8 +4,6 @@ import json
 import time
 from typing import Any
 
-import pytest
-
 from mcp_harness import (
     McpStdioClient,
     StubReply,
@@ -41,7 +39,7 @@ def string_branch(property_schema: dict[str, Any]) -> dict[str, Any]:
 def test_stdio_initialize_version_tools_and_input_schemas() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.6.0"
+        assert initialization["serverInfo"]["version"] == "0.6.1"
         assert initialization["protocolVersion"] == "2025-06-18"
 
         tools = client.list_tools()

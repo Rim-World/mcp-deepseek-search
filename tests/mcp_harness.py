@@ -282,7 +282,7 @@ class McpStdioClient(AbstractContextManager["McpStdioClient"]):
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise TimeoutError(f"timed out waiting for MCP response to {method}")
+                raise TimeoutError(f"timed out waiting for MCP response to request {request_id}")
             try:
                 raw_line = self._lines.get(timeout=min(remaining, 0.25))
             except queue.Empty:
@@ -294,7 +294,7 @@ class McpStdioClient(AbstractContextManager["McpStdioClient"]):
                 continue
             if raw_line is None:
                 raise RuntimeError(
-                    f"MCP server closed stdout while waiting for {method}: "
+                    f"MCP server closed stdout while waiting for request {request_id}: "
                     + self.stderr_bytes().decode("utf-8", errors="replace")[-1000:]
                 )
             decoded = json.loads(raw_line.decode("utf-8"))

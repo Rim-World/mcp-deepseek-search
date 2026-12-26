@@ -30,7 +30,7 @@ def make_response(
 def test_stdio_040_instructions_annotations_and_lean_host_neutral_tools_list() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.6.0"
+        assert initialization["serverInfo"]["version"] == "0.6.1"
         instructions = initialization.get("instructions")
         assert isinstance(instructions, str) and len(instructions.strip()) >= 20
         assert "deepseek_search" in instructions

@@ -63,7 +63,7 @@ FETCH_PAYLOAD: dict[str, Any] = {
 def test_050_license_reverted_to_pure_mit_preserving_upstream() -> None:
     pyproject = tomllib.loads((SRC_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project = pyproject["project"]
-    assert project["version"] == "0.6.0"
+    assert project["version"] == "0.6.1"
     assert project["license"] == "MIT"
     assert project["license-files"] == ["LICENSE"]
 
@@ -74,7 +74,7 @@ def test_050_license_reverted_to_pure_mit_preserving_upstream() -> None:
 
 
 def test_050_official_per_endpoint_qps_rate_limit_constants_and_guards() -> None:
-    assert server.__version__ == "0.6.0"
+    assert server.__version__ == "0.6.1"
     assert server.SEARCH_RATE_LIMIT_QPS == 100
     assert server.FETCH_RATE_LIMIT_QPS == 25
     assert server.RATE_LIMIT_WINDOW_SECONDS == 1.0
@@ -177,7 +177,7 @@ def test_050_stdio_search_and_fetch_rate_limits_are_independent_and_unknown_tool
 def test_050_stdio_single_channel_compact_and_lean_tools_list() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.6.0"
+        assert initialization["serverInfo"]["version"] == "0.6.1"
 
         tools = client.list_tools()
         assert [tool["name"] for tool in tools] == [
@@ -310,7 +310,7 @@ def test_050_readme_is_concise_mit_and_matches_single_channel_contract() -> None
     readme_text = (SRC_ROOT / "README.md").read_text(encoding="utf-8")
     lines = readme_text.splitlines()
     assert len(lines) <= 220, f"README still too verbose: {len(lines)} lines"
-    assert "0.6.0" in readme_text
+    assert "0.6.1" in readme_text
     assert "MITNC" not in readme_text
     assert "MIT" in readme_text
     assert "weigu77" in readme_text

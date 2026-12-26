@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-27
+
+### Changed
+
+- **质量检查回到本地**：删除 `.github/workflows/ci.yml`，源码仓库不再配置 GitHub Actions 等云端 CI/CD。单元测试、MCP stdio 端到端测试与静态检查只在本机执行；测试使用回环假上游，不调用真实 DeepSeek API。
+- **配置本地 lint**：开发依赖新增 `ruff`，并在 `pyproject.toml` 配置 `ruff check src tests`。运行时的 Python 最低版本、直接依赖、三工具接口与计费行为不变。
+- 版本升为 `0.6.1`；sdist 不再包含云端工作流文件。
+
 ## [0.6.0] - 2026-12-27
 
 ### Fixed

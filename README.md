@@ -6,7 +6,7 @@
 
 把 [DeepSeek 网页搜索、图片搜索与网页抓取接口](https://api-docs.deepseek.com/zh-cn/guides/search) 封装为标准本地 stdio MCP 服务，让任何支持 MCP 的客户端（Claude Desktop、Claude Code、Cursor、DeepSeek Harness 等）直接使用**联网搜索**、**图片搜索**与**网页抓取**。
 
-本仓库是 [`weigu77/deepseek-scout-mcp`](https://github.com/weigu77/deepseek-scout-mcp) 的 fork，当前版本 **0.6.0**。三个工具均声明标准 MCP `ToolAnnotations` 与全局 `instructions`，默认 `compact` 模式统一返回单文本有界 Markdown（减少重复上下文占用），`raw` 模式原样返回完整上游 JSON。单文本是本项目选择的输出契约；各宿主如何展示或校验仍由客户端决定。
+本仓库是 [`weigu77/deepseek-scout-mcp`](https://github.com/weigu77/deepseek-scout-mcp) 的 fork，当前版本 **0.6.1**。三个工具均声明标准 MCP `ToolAnnotations` 与全局 `instructions`，默认 `compact` 模式统一返回单文本有界 Markdown（减少重复上下文占用），`raw` 模式原样返回完整上游 JSON。单文本是本项目选择的输出契约；各宿主如何展示或校验仍由客户端决定。
 
 ## 服务配置
 
@@ -47,6 +47,16 @@ uv run deepseek-scout-mcp
 ```bash
 pip install -e .
 DEEPSEEK_API_KEY=sk-xxxx deepseek-scout-mcp
+```
+
+## 本地质量检查
+
+源码仓库不配置 GitHub Actions 等云端 CI/CD。静态检查与测试只在本地运行，测试使用本机回环假上游，不调用真实 DeepSeek API。
+
+```bash
+uv sync --locked --group dev
+uv run --no-sync ruff check src tests
+uv run --no-sync pytest -q
 ```
 
 ## 工具说明
