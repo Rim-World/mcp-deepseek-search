@@ -24,8 +24,6 @@
 
 > 注（2026-12-27）：本节中有关四家商业搜索 MCP 与跨宿主展示的论证已由 [ADR-019](../4.ADR/019-保持单通道compact契约并更正外部依据.md) 更正；0.5.0 的行为记录保留。
 
-> 注（2026-12-27）：本节中有关四家商业搜索 MCP 与跨宿主展示的论证已由 [ADR-019](../4.ADR/019-保持单通道compact契约并更正外部依据.md) 更正；0.5.0 的行为记录保留。
-
 ### Changed
 
 - **许可改回 MIT**：`pyproject.toml` 恢复为 `license = "MIT"` 与 `license-files = ["LICENSE"]`，完整保留上游 `weigu77/deepseek-scout-mcp` 的原始 `LICENSE` 文件，fork 新增内容同步按 MIT 提供。
