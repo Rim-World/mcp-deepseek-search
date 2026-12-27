@@ -290,7 +290,7 @@ class McpStdioClient(AbstractContextManager["McpStdioClient"]):
                     raise RuntimeError(
                         f"MCP server exited with {self._proc.returncode}: "
                         + self.stderr_bytes().decode("utf-8", errors="replace")[-1000:]
-                    )
+                    ) from None
                 continue
             if raw_line is None:
                 raise RuntimeError(

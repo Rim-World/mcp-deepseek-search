@@ -387,17 +387,19 @@ def test_image_compact_limits_sources_to_count_and_marks_truncation(
     )
 
 
-def test_image_compact_summary_uses_shared_utf16_limit(monkeypatch: pytest.MonkeyPatch) -> None:
-    summary = ("\U0001f600" * 399) + "abc"
-    assert len(summary.encode("utf-16-le")) // 2 == 801
+def test_image_compact_summary_uses_shared_unicode_character_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    summary = "\U0001f600" * 801
+    assert len(summary) == 801
     raw = response(item(summary=summary))
     install_post(monkeypatch, make_response(200, raw))
 
     result = assert_compact(invoke_text())
 
     bounded = server._normalize_compact_image_search(raw, 10)["sources"][0]["summary"]
-    assert bounded == ("\U0001f600" * 399) + "a…"
-    assert len(bounded.encode("utf-16-le")) // 2 == 800
+    assert bounded == ("\U0001f600" * 799) + "…"
+    assert len(bounded) == 800
     assert bounded in result.content[0].text
 
 
@@ -840,56 +842,26 @@ def test_image_missing_api_key_returns_tool_error_before_http(
     assert stub.calls == []
 
 
-def test_image_request_over_48_mib_is_rejected_locally(monkeypatch: pytest.MonkeyPatch) -> None:
-    stub = install_post(monkeypatch)
-    localization = "x" * (48 * 1024 * 1024)
-
+def test_image_request_helper_rejects_over_48_mib() -> None:
+    limit = 48 * 1024 * 1024
     with pytest.raises(ToolError, match="48 MiB"):
-        invoke_text(localization=localization)
-
-    assert stub.calls == []
+        server._validate_image_request_size({"payload": "a" * limit})
 
 
-def _text_request_size(localization: str) -> int:
-    payload = {
-        "type": "text_to_image",
-        "query": "example",
-        "count": 10,
-        "need_content": False,
-        "localization": localization,
-    }
+def test_image_request_helper_accepts_exact_48_mib() -> None:
+    limit = 48 * 1024 * 1024
+    payload = {"payload": "a" * (limit - len('{"payload":""}'))}
     serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-    return len(serialized.encode("utf-8"))
+    assert len(serialized.encode("utf-8")) == limit
+    server._validate_image_request_size(payload)
 
 
-def test_image_request_exact_48_mib_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_image_request_helper_counts_utf8_bytes_not_characters() -> None:
     limit = 48 * 1024 * 1024
-    overhead = _text_request_size("")
-    localization = "a" * (limit - overhead)
-    assert len(localization) < limit
-    assert _text_request_size(localization) == limit
-    stub = install_post(monkeypatch, make_response(200, response()))
-
-    invoke_text(localization=localization, response_format="raw")
-
-    assert len(stub.calls) == 1
-    assert stub.calls[0]["json"]["localization"] == localization
-
-
-def test_image_request_limit_counts_utf8_bytes_not_characters(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    limit = 48 * 1024 * 1024
-    overhead = _text_request_size("")
-    localization = "汉" * ((limit - overhead) // 3 + 1)
-    assert len(localization) < limit
-    assert _text_request_size(localization) > limit
-    stub = install_post(monkeypatch)
-
+    payload = {"payload": "汉" * limit}
+    assert len(payload["payload"]) == limit
     with pytest.raises(ToolError, match="48 MiB"):
-        invoke_text(localization=localization)
-
-    assert stub.calls == []
+        server._validate_image_request_size(payload)
 
 
 def test_image_compact_error_never_returns_partial_structured_content(

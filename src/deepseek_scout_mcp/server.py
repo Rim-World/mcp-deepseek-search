@@ -22,7 +22,7 @@ from collections import deque
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
@@ -37,7 +37,7 @@ from fastmcp.tools import ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-__version__ = "0.6.1"
+__version__ = "0.7.0"
 
 logger = logging.getLogger(__name__)
 
@@ -57,12 +57,19 @@ FETCH_RATE_LIMIT_QPS = 25
 RATE_LIMIT_WINDOW_SECONDS = 1.0
 MAX_CONCURRENT_REQUESTS = 8
 SEARCH_COMPACT_MAX_RESULTS = 10
-SEARCH_SUMMARY_MAX_UTF16_UNITS = 800
+SEARCH_TITLE_MAX_CHARS = 300
+SEARCH_SUMMARY_MAX_CHARS = 800
+SEARCH_SNIPPET_MAX_CHARS = 800
+SEARCH_PUBLISHED_AT_MAX_CHARS = 64
+SEARCH_IMAGE_ALT_MAX_CHARS = 300
+COMPACT_SOURCE_URL_MAX_CHARS = 8192
+COMPACT_IMAGE_URL_MAX_CHARS = 8192
 FETCH_DEFAULT_MAX_LENGTH = 200_000
-FETCH_MIN_MAX_LENGTH = 20_000
+FETCH_MIN_MAX_LENGTH = 1
 FETCH_MAX_LENGTH_LIMIT = 1_000_000
 FETCH_MAX_START_INDEX = MAX_RESPONSE_BYTES
-FETCH_TITLE_MAX_UTF16_UNITS = 300
+FETCH_TITLE_MAX_CHARS = 300
+LOCALIZATION_MAX_CHARS = 64
 IMAGE_INPUT_MAX_BYTES = 32 * 1024 * 1024
 IMAGE_BASE64_MAX_CHARS = ((IMAGE_INPUT_MAX_BYTES + 2) // 3) * 4
 IMAGE_REQUEST_MAX_BYTES = 48 * 1024 * 1024
@@ -86,17 +93,6 @@ _INVALID_TOOL_ARGUMENTS_MESSAGE = (
     "ranges and allowed fields in the tool inputSchema; no request was sent."
 )
 _sleep = asyncio.sleep
-
-# ECMAScript /\s/u whitespace set (WhiteSpace including category Zs plus LineTerminator).
-# Python's str.isspace()/re \s also include U+001C..U+001F and U+0085. Keeping the set
-# explicit preserves deterministic compact summary normalization across versions.
-_JS_WHITESPACE = (
-    "\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680"
-    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
-    "\u2028\u2029\u202f\u205f\u3000\ufeff"
-)
-_JS_WHITESPACE_RE = re.compile(f"[{re.escape(_JS_WHITESPACE)}]+")
-
 
 class SlidingWindowRateLimiter:
     """进程内的精确滚动窗口限流器，按端点 HTTP 尝试额度执行。"""
@@ -429,6 +425,28 @@ def _validate_query(query: str) -> None:
         raise ToolError("query must contain at least one non-whitespace character")
 
 
+def _validate_localization(value: str) -> None:
+    """Validate the optional localization address without echoing rejected input."""
+    if not isinstance(value, str):
+        raise ToolError("localization must be a string containing an IPv4 or IPv6 address")
+    if not value:
+        return
+    if len(value) > LOCALIZATION_MAX_CHARS:
+        raise ToolError(
+            f"localization must contain at most {LOCALIZATION_MAX_CHARS} characters"
+        )
+    if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise ToolError(
+            "localization must be a valid IPv4 or IPv6 address without whitespace or control characters"
+        )
+    if "%" in value:
+        raise ToolError("localization must be a valid IPv4 or IPv6 address")
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        raise ToolError("localization must be a valid IPv4 or IPv6 address") from None
+
+
 def _validate_count(count: int) -> None:
     if isinstance(count, bool) or not isinstance(count, int) or not 1 <= count <= 50:
         raise ToolError("count must be an integer between 1 and 50")
@@ -483,8 +501,8 @@ def _parse_retry_after(value: str) -> float | None:
     if retry_at is None:
         return None
     if retry_at.tzinfo is None:
-        retry_at = retry_at.replace(tzinfo=timezone.utc)
-    return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+        retry_at = retry_at.replace(tzinfo=UTC)
+    return max(0.0, (retry_at - datetime.now(UTC)).total_seconds())
 
 
 def _retry_delay(attempt: int, response: _HTTPResponse | None = None) -> float:
@@ -758,73 +776,67 @@ def _invalid_search_response() -> ToolError:
     )
 
 
-def _truncate_utf16_without_splitting_pair(text: str, max_units: int) -> str:
-    """Return at most max_units UTF-16 code units without a trailing high surrogate."""
-    encoded = text.encode("utf-16-le", "surrogatepass")
-    if len(encoded) <= max_units * 2:
-        return text
-    prefix = encoded[: max_units * 2]
-    if prefix and 0xD800 <= int.from_bytes(prefix[-2:], "little") <= 0xDBFF:
-        prefix = prefix[:-2]
-    return prefix.decode("utf-16-le", "surrogatepass")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\ufeff]+")
+_BIDI_CONTROLS = "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+_BIDI_CONTROLS_SET = frozenset(_BIDI_CONTROLS)
+_BIDI_CONTROLS_RE = re.compile(f"[{re.escape(_BIDI_CONTROLS)}]")
+_LINK_LABEL_ESCAPES = frozenset("\\`[]<>")
+_URL_DESTINATION_ESCAPES = frozenset("<>\"'\\`")
 
 
-def _utf16_units(text: str) -> int:
-    return len(text.encode("utf-16-le", "surrogatepass")) // 2
-
-
-def _compact_utf16_title(value: object, max_units: int) -> str:
-    """Collapse whitespace and bound a title by UTF-16 code units."""
-    text = " ".join(str(value).split())
-    if _utf16_units(text) <= max_units:
-        return text
-    if max_units <= 3:
-        return _truncate_utf16_without_splitting_pair(text, max_units)
-    return (
-        _truncate_utf16_without_splitting_pair(text, max_units - 3) + "..."
-    )
-
-
-def _clamp_utf16_start(encoded: bytes, start_units: int) -> int:
-    """Clamp a UTF-16 offset and advance out of the middle of a surrogate pair."""
-    total_units = len(encoded) // 2
-    start = max(0, min(start_units, total_units))
-    if 0 < start < total_units:
-        previous = int.from_bytes(encoded[2 * (start - 1) : 2 * start], "little")
-        if 0xD800 <= previous <= 0xDBFF:
-            start += 1
-    return start
-
-
-def _slice_utf16(
-    encoded: bytes, start_units: int, max_units: int | None = None
-) -> tuple[str, int, int]:
-    """Decode a UTF-16 range without splitting pairs; return text, start and units."""
-    total_units = len(encoded) // 2
-    start = _clamp_utf16_start(encoded, start_units)
-    end = total_units if max_units is None else min(total_units, start + max(0, max_units))
-    if start < end < total_units:
-        last_unit = int.from_bytes(encoded[2 * (end - 1) : 2 * end], "little")
-        if 0xD800 <= last_unit <= 0xDBFF:
-            end -= 1
-    decoded = encoded[2 * start : 2 * end].decode("utf-16-le", "surrogatepass")
-    return decoded, start, end - start
-
-
-def _bounded_search_summary(summary: str) -> str | None:
-    """Collapse ECMAScript whitespace, trim, and cap at 800 UTF-16 code units."""
-    collapsed = _JS_WHITESPACE_RE.sub(" ", summary).strip(" ")
+def _compact_text(value: object, max_chars: int) -> str | None:
+    """Collapse untrusted text to one bounded Unicode-character line."""
+    without_bidi = _BIDI_CONTROLS_RE.sub("", str(value))
+    collapsed = " ".join(_CONTROL_CHARS_RE.sub(" ", without_bidi).split())
     if not collapsed:
         return None
-    if len(collapsed.encode("utf-16-le", "surrogatepass")) <= SEARCH_SUMMARY_MAX_UTF16_UNITS * 2:
+    if len(collapsed) <= max_chars:
         return collapsed
-    # The ellipsis occupies one UTF-16 code unit too.
-    return (
-        _truncate_utf16_without_splitting_pair(
-            collapsed, SEARCH_SUMMARY_MAX_UTF16_UNITS - len(_SUMMARY_ELLIPSIS)
-        )
-        + _SUMMARY_ELLIPSIS
-    )
+    if max_chars <= 1:
+        return _SUMMARY_ELLIPSIS[:max_chars]
+    return collapsed[: max_chars - 1] + _SUMMARY_ELLIPSIS
+
+
+def _format_link_label(text: str, max_chars: int = SEARCH_TITLE_MAX_CHARS) -> str:
+    """Sanitize and escape Markdown link-label syntax within a character budget."""
+    text = _compact_text(text, max_chars) or ""
+    tokens = [
+        "\\" + char if char in _LINK_LABEL_ESCAPES else char
+        for char in text
+    ]
+    if sum(len(token) for token in tokens) <= max_chars:
+        return "".join(tokens)
+    budget = max_chars - 1
+    kept: list[str] = []
+    used = 0
+    for token in tokens:
+        if used + len(token) > budget:
+            break
+        kept.append(token)
+        used += len(token)
+    return "".join(kept) + _SUMMARY_ELLIPSIS
+
+
+def _markdown_link_destination(url: str) -> str:
+    """Percent-encode URL characters that could break or inject a Markdown link."""
+    encoded: list[str] = []
+    use_angle_destination = False
+    for char in url:
+        code = ord(char)
+        if char in "()":
+            use_angle_destination = True
+        if (
+            code <= 0x20
+            or 0x7F <= code <= 0x9F
+            or char.isspace()
+            or char in _URL_DESTINATION_ESCAPES
+            or char in _BIDI_CONTROLS_SET
+        ):
+            encoded.extend(f"%{byte:02X}" for byte in char.encode("utf-8", "backslashreplace"))
+        else:
+            encoded.append(char)
+    target = "".join(encoded)
+    return f"<{target}>" if use_angle_destination else target
 
 
 def _normalize_compact_search(data: dict[str, Any], count: int) -> dict[str, Any]:
@@ -844,7 +856,12 @@ def _normalize_compact_search(data: dict[str, Any], count: int) -> dict[str, Any
         url = raw_item.get("url")
         title = raw_item.get("title")
         snippet = raw_item.get("snippet")
-        if not isinstance(url, str) or not url or not isinstance(title, str):
+        if (
+            not isinstance(url, str)
+            or not url
+            or len(url) > COMPACT_SOURCE_URL_MAX_CHARS
+            or not isinstance(title, str)
+        ):
             raise _invalid_search_response()
         if not isinstance(snippet, str):
             raise _invalid_search_response()
@@ -857,15 +874,19 @@ def _normalize_compact_search(data: dict[str, Any], count: int) -> dict[str, Any
             raise _invalid_search_response()
 
         source: dict[str, Any] = {"url": url}
-        if title:
-            source["title"] = title
-        if snippet:
-            source["snippet"] = snippet
+        compact_title = _compact_text(title, SEARCH_TITLE_MAX_CHARS)
+        if compact_title:
+            source["title"] = compact_title
+        compact_snippet = _compact_text(snippet, SEARCH_SNIPPET_MAX_CHARS)
+        if compact_snippet:
+            source["snippet"] = compact_snippet
         if date:
-            source["publishedAt"] = date
+            compact_date = _compact_text(date, SEARCH_PUBLISHED_AT_MAX_CHARS)
+            if compact_date:
+                source["publishedAt"] = compact_date
         raw_summary = raw_item.get("summary")
         if isinstance(raw_summary, str) and raw_summary:
-            bounded = _bounded_search_summary(raw_summary)
+            bounded = _compact_text(raw_summary, SEARCH_SUMMARY_MAX_CHARS)
             if bounded is not None:
                 source["summary"] = bounded
         normalized.append(source)
@@ -901,6 +922,8 @@ def _format_compact_search(result: dict[str, Any]) -> str:
         lines: list[str] = []
         for source in sources:
             label = _search_source_label(source["url"], source.get("title"))
+            label = _format_link_label(label)
+            destination = _markdown_link_destination(source["url"])
             meta: list[str] = []
             excerpt = source.get("summary")
             if not excerpt:
@@ -911,7 +934,7 @@ def _format_compact_search(result: dict[str, Any]) -> str:
             if published_at:
                 meta.append(f"({published_at})")
             suffix = f" — {' '.join(meta)}" if meta else ""
-            lines.append(f"- [{label}]({source['url']}){suffix}")
+            lines.append(f"- [{label}]({destination}){suffix}")
         parts.append("Sources:\n" + "\n".join(lines))
     else:
         parts.append("No results found.")
@@ -1092,8 +1115,7 @@ def _build_image_search_request(
     if ori_question is not None:
         if not isinstance(ori_question, str) or len(ori_question) > 10000:
             raise ToolError("ori_question must be a string of at most 10000 characters")
-    if not isinstance(localization, str):
-        raise ToolError("localization must be a string")
+    _validate_localization(localization)
     _validate_image_query(search_type, query)
 
     if search_type == "text_to_image":
@@ -1154,7 +1176,7 @@ def _invalid_image_search_response() -> ToolError:
 
 
 def _normalize_image_object(raw_image: Any) -> dict[str, str]:
-    """Validate and retain only usable non-empty image fields."""
+    """Validate and retain bounded, single-line usable image fields for compact."""
     if not isinstance(raw_image, dict):
         raise _invalid_image_search_response()
     alt = raw_image.get("image_alt")
@@ -1169,10 +1191,13 @@ def _normalize_image_object(raw_image: Any) -> dict[str, str]:
     if "originurl" in raw_image and not isinstance(raw_image["originurl"], str):
         raise _invalid_image_search_response()
     normalized: dict[str, str] = {}
-    for key in ("url", "thumbnail_url", "originurl", "image_alt"):
+    for key in ("url", "thumbnail_url", "originurl"):
         value = raw_image.get(key)
-        if isinstance(value, str) and value:
+        if isinstance(value, str) and value and len(value) <= COMPACT_IMAGE_URL_MAX_CHARS:
             normalized[key] = value
+    compact_alt = _compact_text(alt, SEARCH_IMAGE_ALT_MAX_CHARS)
+    if compact_alt:
+        normalized["image_alt"] = compact_alt
     return normalized
 
 
@@ -1188,7 +1213,12 @@ def _normalize_compact_image_search(data: dict[str, Any], count: int) -> dict[st
         url = raw_item.get("url")
         title = raw_item.get("title")
         snippet = raw_item.get("snippet")
-        if not isinstance(url, str) or not url or not isinstance(title, str):
+        if (
+            not isinstance(url, str)
+            or not url
+            or len(url) > COMPACT_SOURCE_URL_MAX_CHARS
+            or not isinstance(title, str)
+        ):
             raise _invalid_image_search_response()
         if not isinstance(snippet, str):
             raise _invalid_image_search_response()
@@ -1202,15 +1232,19 @@ def _normalize_compact_image_search(data: dict[str, Any], count: int) -> dict[st
         image = _normalize_image_object(raw_item.get("image"))
 
         source: dict[str, Any] = {"url": url}
-        if title:
-            source["title"] = title
-        if snippet:
-            source["snippet"] = snippet
+        compact_title = _compact_text(title, SEARCH_TITLE_MAX_CHARS)
+        if compact_title:
+            source["title"] = compact_title
+        compact_snippet = _compact_text(snippet, SEARCH_SNIPPET_MAX_CHARS)
+        if compact_snippet:
+            source["snippet"] = compact_snippet
         if date:
-            source["publishedAt"] = date
+            compact_date = _compact_text(date, SEARCH_PUBLISHED_AT_MAX_CHARS)
+            if compact_date:
+                source["publishedAt"] = compact_date
         raw_summary = raw_item.get("summary")
         if isinstance(raw_summary, str) and raw_summary:
-            bounded = _bounded_search_summary(raw_summary)
+            bounded = _compact_text(raw_summary, SEARCH_SUMMARY_MAX_CHARS)
             if bounded is not None:
                 source["summary"] = bounded
         if image:
@@ -1229,6 +1263,8 @@ def _format_compact_image_search(
         blocks: list[str] = []
         for source in sources:
             label = _search_source_label(source["url"], source.get("title"))
+            label = _format_link_label(label)
+            destination = _markdown_link_destination(source["url"])
             meta: list[str] = []
             excerpt = source.get("summary")
             if not excerpt:
@@ -1239,7 +1275,7 @@ def _format_compact_image_search(
             if published_at:
                 meta.append(f"({published_at})")
             suffix = f" — {' '.join(meta)}" if meta else ""
-            lines = [f"- [{label}]({source['url']}){suffix}"]
+            lines = [f"- [{label}]({destination}){suffix}"]
             image = source.get("image") or {}
             available_links = [
                 (label, image[key])
@@ -1253,13 +1289,16 @@ def _format_compact_image_search(
             if not include_all_image_links:
                 available_links = available_links[:1]
             image_links = [
-                f"[{image_label}]({image_url})"
+                f"[{image_label}]({_markdown_link_destination(image_url)})"
                 for image_label, image_url in available_links
             ]
             if image_links:
                 image_line = "  Image: " + " · ".join(image_links)
-                if image.get("image_alt"):
-                    image_line += f" — alt: {image['image_alt']}"
+                compact_alt = _compact_text(
+                    image.get("image_alt", ""), SEARCH_IMAGE_ALT_MAX_CHARS
+                )
+                if compact_alt:
+                    image_line += f" — alt: {compact_alt}"
                 lines.append(image_line)
             blocks.append("\n".join(lines))
         parts.append("Image sources:\n" + "\n".join(blocks))
@@ -1310,7 +1349,7 @@ def _format_compact_fetch(
     max_length: int,
     start_index: int,
 ) -> str:
-    """Render bounded UTF-16 Markdown with UTF-16 start_index pagination."""
+    """Render Markdown with a character budget for the content slice only."""
     content = data.get("content")
     if not isinstance(content, str):
         raise _invalid_fetch_response()
@@ -1320,7 +1359,7 @@ def _format_compact_fetch(
 
     header_lines = [f"Fetched {url}"]
     if title:
-        title_clean = _compact_utf16_title(title, FETCH_TITLE_MAX_UTF16_UNITS)
+        title_clean = _compact_text(title, FETCH_TITLE_MAX_CHARS)
         if title_clean:
             header_lines.append(f"Title: {title_clean}")
     header = (
@@ -1328,53 +1367,30 @@ def _format_compact_fetch(
         + "\n".join(header_lines)
         + "\n\n"
     )
-    encoded = content.encode("utf-16-le", "surrogatepass")
-    total_units = len(encoded) // 2
-    actual_start = _clamp_utf16_start(encoded, start_index)
-    header_units = _utf16_units(header)
-
-    if total_units == 0 and start_index == 0:
+    total_chars = len(content)
+    if total_chars == 0 and start_index == 0:
         return header
-
-    if actual_start >= total_units:
-        reported_start = start_index if start_index >= total_units else actual_start
-        end_note = (
-            f"(start_index {reported_start} is at or past the end of content "
-            f"({total_units} UTF-16 code units).)"
-        )
-        return f"{header}{end_note}"
-
-    remaining_units = total_units - actual_start
-    if header_units + remaining_units <= max_length:
-        remaining = encoded[2 * actual_start :].decode("utf-16-le", "surrogatepass")
-        return f"{header}{remaining}"
-
-    def _pagination_footer(next_index: int) -> str:
+    if start_index >= total_chars:
         return (
-            f"\n\n(Content truncated at UTF-16 offset {next_index} of {total_units}. "
-            f"Call deepseek_fetch with start_index={next_index} to continue reading, "
-            "or fetch a more specific URL.)"
+            f"{header}(start_index {start_index} is at or past the end of content "
+            f"({total_chars} Unicode characters).)"
         )
-
-    worst_footer_units = _utf16_units(_pagination_footer(total_units))
-    body_budget = max_length - header_units - worst_footer_units
-    if body_budget <= 0:
-        raise ToolError(
-            f"max_length is too small for the fetch header and pagination footer; "
-            f"use at least {FETCH_MIN_MAX_LENGTH}"
-        )
-    chunk, actual_start, consumed_units = _slice_utf16(
-        encoded, actual_start, body_budget
+    end = min(total_chars, start_index + max_length)
+    chunk = content[start_index:end]
+    if end >= total_chars:
+        return f"{header}{chunk}"
+    return (
+        f"{header}{chunk}\n\n(Content truncated at Unicode character offset {end} "
+        f"of {total_chars}. Call deepseek_fetch with start_index={end} to continue "
+        "reading, or fetch a more specific URL.)"
     )
-    next_index = actual_start + consumed_units
-    return f"{header}{chunk}{_pagination_footer(next_index)}"
 
 
 @mcp.tool(
     name="deepseek_search",
     description=(
-        "Search the web via DeepSeek. Compact returns Markdown (count 1-10, "
-        "need_content=false); use raw for full JSON, page content, or count 1-50."
+        "Search the web. Compact: Markdown sources (count 1-10, no content); "
+        "raw: full JSON or page content (count 1-50)."
     ),
     annotations=ToolAnnotations(
         title="DeepSeek Web Search",
@@ -1391,7 +1407,7 @@ async def deepseek_search(
             min_length=1,
             max_length=10000,
             pattern=r"\S",
-            description='Query (supports site:, -site:, "phrase", lang:, after:, before:).',
+            description='Query (site:, -site:, "phrase", lang:, after:, before:).',
         ),
     ],
     count: Annotated[
@@ -1411,7 +1427,10 @@ async def deepseek_search(
     ] = None,
     localization: Annotated[
         str,
-        Field(description="Optional IP for localization."),
+        Field(
+            max_length=LOCALIZATION_MAX_CHARS,
+            description="Optional IPv4/IPv6; omit if unknown.",
+        ),
     ] = "",
     need_content: Annotated[
         bool,
@@ -1419,12 +1438,13 @@ async def deepseek_search(
     ] = False,
     response_format: Annotated[
         Literal["compact", "raw"],
-        Field(description='Output mode: "compact" or "raw".'),
+        Field(description="compact Markdown or raw JSON."),
     ] = "compact",
 ) -> dict[str, Any] | ToolResult:
     """Search webpages; returns single-channel Markdown (compact) or raw JSON."""
     _validate_query(query)
     _validate_search_mode(response_format, count, need_content)
+    _validate_localization(localization)
     if ori_question is not None and len(ori_question) > 10000:
         raise ToolError("ori_question must contain at most 10000 characters")
 
@@ -1448,8 +1468,9 @@ async def deepseek_search(
 @mcp.tool(
     name="deepseek_fetch",
     description=(
-        "Fetch a webpage as Markdown. Compact uses max_length UTF-16 units "
-        "(default 200000, min 20000) and start_index paging; raw returns full JSON."
+        "Fetch a webpage as Markdown. Compact: max_length characters of page content "
+        "(default 200000, min 1; framing excluded), paged via start_index; each call "
+        "re-fetches. Raw: full JSON."
     ),
     annotations=ToolAnnotations(
         title="DeepSeek Web Fetch",
@@ -1473,7 +1494,7 @@ async def deepseek_fetch(
         Field(
             ge=FETCH_MIN_MAX_LENGTH,
             le=FETCH_MAX_LENGTH_LIMIT,
-            description="Max UTF-16 code units in compact output.",
+            description="Max page-content characters in compact (no header/footer).",
         ),
     ] = FETCH_DEFAULT_MAX_LENGTH,
     start_index: Annotated[
@@ -1481,12 +1502,12 @@ async def deepseek_fetch(
         Field(
             ge=0,
             le=FETCH_MAX_START_INDEX,
-            description="UTF-16 offset for pagination.",
+            description="Character offset for pagination.",
         ),
     ] = 0,
     response_format: Annotated[
         Literal["compact", "raw"],
-        Field(description='Output mode: "compact" or "raw".'),
+        Field(description="compact Markdown or raw JSON."),
     ] = "compact",
 ) -> dict[str, Any] | ToolResult:
     """Fetch a single webpage and return bounded Markdown or raw upstream JSON."""
@@ -1505,10 +1526,9 @@ async def deepseek_fetch(
 @mcp.tool(
     name="deepseek_image_search",
     description=(
-        "Search images via DeepSeek (text_to_image with query, or image_to_image "
-        "with image.url in chat or image.base64 from programmatic callers). Compact "
-        "returns Markdown with one primary link (7-day expiry); use raw for full "
-        "JSON or count 1-50."
+        "Search images via DeepSeek. text_to_image: query; image_to_image: image.url "
+        "(chat) or image.base64 (programmatic). Compact: one primary image link per "
+        "source (7-day expiry). Raw: full JSON."
     ),
     annotations=ToolAnnotations(
         title="DeepSeek Image Search",
@@ -1529,7 +1549,7 @@ async def deepseek_image_search(
             min_length=1,
             max_length=10000,
             pattern=r"\S",
-            description="Query text (required for text_to_image, optional for image_to_image).",
+            description="Query (required for text_to_image; optional for image_to_image).",
         ),
     ] = None,
     image: Annotated[
@@ -1553,7 +1573,10 @@ async def deepseek_image_search(
     ] = None,
     localization: Annotated[
         str,
-        Field(description="Optional IP for localization."),
+        Field(
+            max_length=LOCALIZATION_MAX_CHARS,
+            description="Optional IPv4/IPv6; omit if unknown.",
+        ),
     ] = "",
     need_content: Annotated[
         bool,
@@ -1561,7 +1584,7 @@ async def deepseek_image_search(
     ] = False,
     response_format: Annotated[
         Literal["compact", "raw"],
-        Field(description='Output mode: "compact" or "raw".'),
+        Field(description="compact Markdown or raw JSON."),
     ] = "compact",
     include_all_image_links: Annotated[
         bool,

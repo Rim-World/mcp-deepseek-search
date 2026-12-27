@@ -157,14 +157,16 @@ def test_compact_empty_title_does_not_survive_normalization(
         ("not a url", "not a url"),
     ],
 )
-def test_compact_hostname_fallback_matches_javascript_url_hostname(
+def test_compact_hostname_fallback_uses_readable_host_and_safe_link(
     url: str, expected: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install_post(monkeypatch, make_response(200, response(item(url=url, title=""))))
 
     result = assert_compact(invoke())
 
-    assert f"- [{expected}]({url}) — summary (2026-12-24)" in result.content[0].text
+    displayed = expected.replace("[", r"\[").replace("]", r"\]")
+    destination = url.replace(" ", "%20")
+    assert f"- [{displayed}]({destination}) — summary (2026-12-24)" in result.content[0].text
 
 
 def test_compact_limits_sources_to_count_and_marks_truncation(
@@ -299,11 +301,12 @@ def test_raw_still_passes_through_unrecognized_success_object(
     [
         ("a b", "a b"),
         (" \t\n\r\v\f a \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000 b \u2028\u2029\ufeff ", "a b"),
-        ("\x1c a \x85", "\x1c a \x85"),
+        ("\x1c a \x85", "a"),
+        ("\x00\tb\u0085c", "b c"),
         ("  \u00a0 \n", ""),
     ],
 )
-def test_compact_whitespace_uses_ecmascript_set_not_python_isspace(
+def test_compact_text_collapses_unicode_whitespace_and_removes_controls(
     text: str, expected: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     raw = response(item(summary=text))
@@ -320,10 +323,11 @@ def test_compact_whitespace_uses_ecmascript_set_not_python_isspace(
         assert "short" in result.content[0].text
 
 
-def test_compact_summary_keeps_exactly_800_utf16_units(monkeypatch: pytest.MonkeyPatch) -> None:
-    summary = ("\U0001f600" * 399) + ("a" * 2)
-    assert len(summary) == 401
-    assert len(summary.encode("utf-16-le")) // 2 == 800
+def test_compact_summary_keeps_exactly_800_unicode_characters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    summary = "\U0001f600" * 800
+    assert len(summary) == 800
     raw = response(item(summary=summary))
     install_post(monkeypatch, make_response(200, raw))
 
@@ -333,48 +337,47 @@ def test_compact_summary_keeps_exactly_800_utf16_units(monkeypatch: pytest.Monke
     assert summary in result.content[0].text
 
 
-def test_compact_summary_cuts_801_utf16_units_and_adds_ellipsis(
+def test_compact_summary_cuts_at_801_unicode_characters_and_adds_ellipsis(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    summary = ("\U0001f600" * 399) + "abc"
-    assert len(summary.encode("utf-16-le")) // 2 == 801
+    summary = "\U0001f600" * 801
+    assert len(summary) == 801
     raw = response(item(summary=summary))
     install_post(monkeypatch, make_response(200, raw))
 
     result = assert_compact(invoke())
 
     bounded = server._normalize_compact_search(raw, 10)["sources"][0]["summary"]
-    assert bounded == ("\U0001f600" * 399) + "a…"
-    assert len(bounded.encode("utf-16-le")) // 2 == 800
+    assert bounded == ("\U0001f600" * 799) + "…"
+    assert len(bounded) == 800
     assert bounded in result.content[0].text
 
 
-def test_compact_summary_does_not_leave_unpaired_high_surrogate_at_cut(
+def test_compact_summary_counts_astral_characters_as_single_characters(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    summary = ("a" * 798) + "\U0001f600" + "tail"
+    summary = ("a" * 799) + "\U0001f600" + "tail"
     raw = response(item(summary=summary))
     install_post(monkeypatch, make_response(200, raw))
 
     result = assert_compact(invoke())
 
     bounded = server._normalize_compact_search(raw, 10)["sources"][0]["summary"]
-    assert bounded == ("a" * 798) + "…"
-    assert len(bounded.encode("utf-16-le")) // 2 == 799
-    assert "\ud83d" not in bounded
+    assert bounded == ("a" * 799) + "…"
+    assert len(bounded) == 800
     assert bounded in result.content[0].text
 
 
-def test_compact_ellipsis_budget_is_utf16_units_on_python_astral_characters(
+def test_compact_summary_budget_is_unicode_characters_for_astral_input(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    summary = ("\U0001f600" * 399) + "x"
-    assert len(summary) == 400
-    assert len(summary.encode("utf-16-le")) // 2 == 799
+    summary = ("\U0001f600" * 800) + "x"
+    assert len(summary) == 801
     raw = response(item(summary=summary))
     install_post(monkeypatch, make_response(200, raw))
 
     result = assert_compact(invoke())
 
-    assert server._normalize_compact_search(raw, 10)["sources"][0]["summary"] == summary
-    assert summary in result.content[0].text
+    bounded = server._normalize_compact_search(raw, 10)["sources"][0]["summary"]
+    assert bounded == ("\U0001f600" * 799) + "…"
+    assert bounded in result.content[0].text

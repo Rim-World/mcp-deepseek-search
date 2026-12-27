@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from typing import Any
 
@@ -562,7 +562,7 @@ def test_retry_after_integer_seconds_is_honored(
 def test_retry_after_http_date_is_honored(
     monkeypatch: pytest.MonkeyPatch, sleeps: list[float]
 ) -> None:
-    retry_at = datetime.now(timezone.utc) + timedelta(seconds=12)
+    retry_at = datetime.now(UTC) + timedelta(seconds=12)
     stub = install_post(
         monkeypatch,
         make_response(

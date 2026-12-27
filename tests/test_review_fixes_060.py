@@ -13,7 +13,7 @@ from mcp_harness import McpStdioClient, StubReply, tool_result, tool_text
 from mcp_harness import _FakeUpstream as FakeUpstream
 
 
-MIN_FETCH_LENGTH = 20_000
+MIN_FETCH_LENGTH = 1
 
 
 def make_response(
@@ -28,19 +28,6 @@ def make_response(
     )
 
 
-def utf16_units(text: str) -> int:
-    return len(text.encode("utf-16-le", "surrogatepass")) // 2
-
-
-def python_index_at_utf16_offset(text: str, offset: int) -> int:
-    used = 0
-    for index, char in enumerate(text):
-        if used >= offset:
-            return index
-        used += 2 if ord(char) > 0xFFFF else 1
-    return len(text)
-
-
 def pagination_offset(text: str) -> int:
     marker = "start_index="
     start = text.index(marker) + len(marker)
@@ -51,7 +38,7 @@ def pagination_offset(text: str) -> int:
     return int(text[start:end])
 
 
-def test_060_fetch_schema_and_runtime_require_minimum_max_length(
+def test_060_fetch_schema_and_runtime_require_valid_body_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
@@ -74,7 +61,7 @@ def test_060_fetch_schema_and_runtime_require_minimum_max_length(
         return make_response(200, {"content": "body"})
 
     monkeypatch.setattr(server, "_post_once", fake_post)
-    for invalid in (1, 120, MIN_FETCH_LENGTH - 1):
+    for invalid in (0, -1, 1_000_001):
         with pytest.raises(ToolError):
             asyncio.run(
                 server.deepseek_fetch(
@@ -96,58 +83,56 @@ def test_060_fetch_minimum_budget_preserves_notice_url_body_and_pagination() -> 
         start_index=0,
     )
 
-    assert utf16_units(text) <= MIN_FETCH_LENGTH
+    assert len(text) > MIN_FETCH_LENGTH
     assert text.startswith(server.EXTERNAL_WEB_CONTENT_NOTICE)
     assert text.index(server.EXTERNAL_WEB_CONTENT_NOTICE) < text.index("Fetched ")
     assert long_url in text
     assert "Title: " in text
-    assert "BODY_START" in text
+    assert "\n\nB\n\n(Content truncated" in text
     assert "Content truncated" in text
     offset = pagination_offset(text)
-    assert 0 < offset < utf16_units(content)
+    assert offset == 1
 
 
-def test_060_fetch_utf16_pagination_and_offsets_inside_surrogate_pair() -> None:
+def test_060_fetch_character_pagination_and_unicode_offsets() -> None:
     content = "😀" * 13_000
     first = server._format_compact_fetch(
         "https://example.com/emoji",
         {"title": "Emoji", "content": content},
-        max_length=MIN_FETCH_LENGTH,
+        max_length=3,
         start_index=0,
     )
-    assert utf16_units(first) <= MIN_FETCH_LENGTH
     assert first.startswith(server.EXTERNAL_WEB_CONTENT_NOTICE)
     next_offset = pagination_offset(first)
-    assert next_offset % 2 == 0 and 0 < next_offset < 26_000
+    assert next_offset == 3
+    assert "Unicode character offset 3 of 13000" in first
 
     second = server._format_compact_fetch(
         "https://example.com/emoji",
         {"title": "Emoji", "content": content},
-        max_length=MIN_FETCH_LENGTH,
+        max_length=20_000,
         start_index=next_offset,
     )
-    assert utf16_units(second) <= MIN_FETCH_LENGTH
     assert "Content truncated" not in second
-    body_start = content
-    python_index = python_index_at_utf16_offset(body_start, next_offset)
-    assert content[python_index:] in second
+    assert content[next_offset:] in second
 
-    inside_pair = server._format_compact_fetch(
+    one_character = server._format_compact_fetch(
         "https://example.com/emoji",
         {"title": "Emoji", "content": content},
-        max_length=MIN_FETCH_LENGTH,
-        start_index=next_offset - 1,
+        max_length=1,
+        start_index=1,
     )
-    assert inside_pair == second
+    assert "😀" in one_character
+    assert "start_index=2" in one_character
 
     past_end = server._format_compact_fetch(
         "https://example.com/emoji",
         {"content": "😀"},
-        max_length=MIN_FETCH_LENGTH,
+        max_length=1,
         start_index=1,
     )
-    assert "start_index 2" in past_end
-    assert "2 UTF-16 code units" in past_end and "past the end" in past_end
+    assert "start_index 1" in past_end
+    assert "1 Unicode characters" in past_end and "past the end" in past_end
 
 
 def test_060_fetch_past_end_and_header_notice_order() -> None:

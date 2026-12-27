@@ -6,7 +6,7 @@
 
 把 [DeepSeek 网页搜索、图片搜索与网页抓取接口](https://api-docs.deepseek.com/zh-cn/guides/search) 封装为标准本地 stdio MCP 服务，让任何支持 MCP 的客户端（Claude Desktop、Claude Code、Cursor、DeepSeek Harness 等）直接使用**联网搜索**、**图片搜索**与**网页抓取**。
 
-本仓库是 [`weigu77/deepseek-scout-mcp`](https://github.com/weigu77/deepseek-scout-mcp) 的 fork，当前版本 **0.6.1**。三个工具均声明标准 MCP `ToolAnnotations` 与全局 `instructions`，默认 `compact` 模式统一返回单文本有界 Markdown（减少重复上下文占用），`raw` 模式原样返回完整上游 JSON。单文本是本项目选择的输出契约；各宿主如何展示或校验仍由客户端决定。
+本仓库是 [`weigu77/deepseek-scout-mcp`](https://github.com/weigu77/deepseek-scout-mcp) 的 fork，当前版本 **0.7.0**。三个工具均声明标准 MCP `ToolAnnotations` 与全局 `instructions`，默认 `compact` 模式统一返回单文本有界 Markdown（减少重复上下文占用），`raw` 模式原样返回完整上游 JSON。单文本是本项目选择的输出契约；各宿主如何展示或校验仍由客户端决定。
 
 ## 服务配置
 
@@ -51,7 +51,7 @@ DEEPSEEK_API_KEY=sk-xxxx deepseek-scout-mcp
 
 ## 本地质量检查
 
-源码仓库不配置 GitHub Actions 等云端 CI/CD。静态检查与测试只在本地运行，测试使用本机回环假上游，不调用真实 DeepSeek API。
+源码仓库不配置 GitHub Actions 等云端 CI/CD。静态检查与测试只在本地运行，测试使用本机回环假上游，不调用真实 DeepSeek API。当前发布验证在本机 Windows 与 CPython 3.12（锁文件环境）及 3.14 上完成，未在独立 Linux 或 macOS 环境运行完整测试。
 
 ```bash
 uv sync --locked --group dev
@@ -68,14 +68,14 @@ uv run --no-sync pytest -q
 
 ### 1. `deepseek_search`
 
-按关键词搜索网页。`compact` 模式返回来源链接、限长摘要（最多 800 个 UTF-16 码元）与发布日期；`raw` 模式支持 `need_content=true` 与最多 50 条结果。
+按关键词搜索网页。`compact` 模式返回来源链接、限长摘要（最多 800 个 Unicode 字符）与发布日期；标题和发布日期分别单行限长至 300 与 64 字符，无 `summary` 时回退 `snippet`（同样最多 800 字符）。不可信文本会压平控制字符与换行，标题中的 Markdown 链接标签符号会转义，URL 会避开链接注入所需的危险字符。`raw` 模式支持 `need_content=true` 与最多 50 条结果。
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `query` | string | 是 | — | 搜索词（1 至 10000 字符，不得全为空白），支持下方搜索语法 |
 | `count` | integer | 否 | `10` | 返回条数；`compact` 为 1 至 10，`raw` 为 1 至 50 |
 | `ori_question` | string \| null | 否 | `null` | 用户原始问题（最多 10000 字符），辅助理解搜索意图 |
-| `localization` | string | 否 | `""` | 用于本地化搜索的 IP 地址 |
+| `localization` | string | 否 | `""` | 可选 IPv4/IPv6 地址（最多 64 字符）；不知道目标 IP 时省略，由上游用于本地化搜索 |
 | `need_content` | boolean | 否 | `false` | 是否返回网页正文（仅 `raw` 模式支持） |
 | `response_format` | string | 否 | `"compact"` | `"compact"` 或 `"raw"` |
 
@@ -91,13 +91,13 @@ uv run --no-sync pytest -q
 
 ### 2. `deepseek_fetch`
 
-抓取单个网页并转为 Markdown 正文。`compact` 模式按 UTF-16 码元计长，默认将渲染后的总输出限制在 `200000` 个码元以内。输出先给出外部内容防注入提示，再给出抓取地址与可选标题；超长时在尾部给出下一次调用所需的 `start_index=<N>`（UTF-16 码元偏移）。`max_length` 最小为 `20000`，保证最长合法 URL、限长标题、提示、正文与分页尾注都能容纳。`start_index` 若落在代理对中间，从下一个完整字符开始。
+抓取单个网页并转为 Markdown 正文。`compact` 先给出外部内容防注入提示，再给出抓取地址与可选单行标题（最多 300 字符），然后把正文从 `start_index` 开始切出至多 `max_length` 个 Unicode 字符；提示、地址、标题和截断尾注不计入 `max_length`。默认 `max_length=200000`，合法范围 1 至 1,000,000；支持从 1 开始的小预算，不再要求 20,000。超长时尾部给出下一次调用所需的 `start_index=<N>`（正文的 Unicode 字符偏移）。`start_index` 超过正文末尾时返回说明。每次调用（包括分页续读）都会重新向 DeepSeek 抓取整页，没有缓存；一次续读就是一次新的 API 请求。
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `url` | string | 是 | — | 网页地址（1 至 8192 字符，须为含主机的 HTTP/HTTPS URL，不含用户名密码、空白或控制字符） |
-| `max_length` | integer | 否 | `200000` | `compact` 模式渲染总长上限，单位为 UTF-16 码元（20,000 至 1,000,000） |
-| `start_index` | integer | 否 | `0` | `compact` 模式正文起始偏移量，单位为 UTF-16 码元（0 至 16,777,216），用于分段续读 |
+| `max_length` | integer | 否 | `200000` | `compact` 模式正文切片上限，单位为 Unicode 字符（1 至 1,000,000；不含页头与尾注） |
+| `start_index` | integer | 否 | `0` | `compact` 模式正文起始偏移量，单位为 Unicode 字符（0 至 16,777,216），用于分段续读 |
 | `response_format` | string | 否 | `"compact"` | `"compact"` 或 `"raw"` |
 
 ### 3. `deepseek_image_search`
@@ -111,7 +111,7 @@ uv run --no-sync pytest -q
 | `image` | object \| null | 条件必填 | `null` | `image_to_image` 必填，`text_to_image` 不得提供；含 `url`、`base64`、`region` |
 | `count` | integer | 否 | `10` | 返回条数；`compact` 为 1 至 10，`raw` 为 1 至 50 |
 | `ori_question` | string \| null | 否 | `null` | 用户原始问题（最多 10000 字符） |
-| `localization` | string | 否 | `""` | 用于本地化搜索的 IP 地址 |
+| `localization` | string | 否 | `""` | 可选 IPv4/IPv6 地址（最多 64 字符）；不知道目标 IP 时省略，由上游用于本地化搜索 |
 | `need_content` | boolean | 否 | `false` | 是否返回图文正文数组（仅 `raw` 模式支持） |
 | `response_format` | string | 否 | `"compact"` | `"compact"` 或 `"raw"` |
 | `include_all_image_links` | boolean | 否 | `false` | `compact` 默认每源仅显示 1 个主图片直链（按 `url`、`thumbnail_url`、`originurl` 回退）；设为 `true` 时显示全部可用链接 |
@@ -139,7 +139,7 @@ uv run --no-sync pytest -q
 
 - **超时与体积**：连接超时 10 秒、读取超时 60 秒、单次工具调用总时限 120 秒；响应体原始流与解码后均限 16 MiB。发送前的连接超时可按规则重试；读超时、写超时等结果未确认的失败不自动重发，支持 MCP 取消通知与 stdin 断连中止。
 - **限速**：单进程内按 DeepSeek 官方端点配额执行 1 秒滑动窗口：Search（文本与图片共用）**100 QPS**、Fetch **25 QPS**；最多 8 个在途 HTTP 尝试。每个实际 HTTP 尝试（含重试）发送前扣一项额度，超额立即返回错误且不排队。参数校验失败、缺少 Key 或未知工具不占额度；被限流拒绝的尝试不占额度。
-- **计费**：Search（文本与图片同价）与 Fetch 均为 **5 元 / 1000 次**，仅对 HTTP `200` 且返回有效内容的请求计费，与 `count` 无关。
+- **计费**：Search（文本与图片同价）与 Fetch 均为 **5 元 / 1000 次**，仅对 HTTP `200` 且返回有效内容的请求计费，与 `count` 无关。`deepseek_fetch` 无状态；每次用 `start_index` 续读都会重新请求并可能再次计费，所以默认 `200000` 通常一次读完长文，频繁分页会增加调用次数。若中途页面变化，偏移量对应当次重新抓取的内容。
 
 ## 安全边界
 
