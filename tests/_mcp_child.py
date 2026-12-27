@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from deepseek_scout_mcp import server
+from mcp_deepseek_search import server
 
 
 def _set_number(env_name: str, attribute: str, cast: type[int] | type[float]) -> None:

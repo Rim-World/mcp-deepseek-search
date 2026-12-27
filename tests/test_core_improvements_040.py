@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from fastmcp.exceptions import ToolError
 
-from deepseek_scout_mcp import server
+from mcp_deepseek_search import server
 from mcp_harness import (
     McpStdioClient,
     StubReply,
@@ -30,24 +30,24 @@ def make_response(
 def test_stdio_040_instructions_annotations_and_lean_host_neutral_tools_list() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.7.0"
+        assert initialization["serverInfo"]["version"] == "0.8.0"
         instructions = initialization.get("instructions")
         assert isinstance(instructions, str) and len(instructions.strip()) >= 20
-        assert "deepseek_search" in instructions
-        assert "deepseek_fetch" in instructions
-        assert "deepseek_image_search" in instructions
+        assert "search" in instructions
+        assert "fetch" in instructions
+        assert "image_search" in instructions
 
         tools = client.list_tools()
         assert [tool["name"] for tool in tools] == [
-            "deepseek_search",
-            "deepseek_fetch",
-            "deepseek_image_search",
+            "search",
+            "fetch",
+            "image_search",
         ]
         by_name = {tool["name"]: tool for tool in tools}
         expected_titles = {
-            "deepseek_search": "DeepSeek Web Search",
-            "deepseek_fetch": "DeepSeek Web Fetch",
-            "deepseek_image_search": "DeepSeek Image Search",
+            "search": "DeepSeek Web Search",
+            "fetch": "DeepSeek Web Fetch",
+            "image_search": "DeepSeek Image Search",
         }
         for name, expected_title in expected_titles.items():
             tool = by_name[name]
@@ -70,7 +70,7 @@ def test_stdio_040_instructions_annotations_and_lean_host_neutral_tools_list() -
         for forbidden in ("DSH", "阶段 A", "DEEPSEEK_API_KEY", "5 元"):
             assert forbidden not in serialized, f"forbidden internal/host text leaked: {forbidden}"
 
-        fetch_props = by_name["deepseek_fetch"]["inputSchema"]["properties"]
+        fetch_props = by_name["fetch"]["inputSchema"]["properties"]
         assert set(fetch_props) == {"url", "max_length", "start_index", "response_format"}
         assert fetch_props["max_length"]["default"] == 200_000
         assert fetch_props["start_index"]["default"] == 0
@@ -97,7 +97,7 @@ def test_fetch_compact_short_page_single_channel_and_header(
         )
 
     monkeypatch.setattr(server, "_post_once", fake_post)
-    result = asyncio.run(server.deepseek_fetch("https://example.com/docs"))
+    result = asyncio.run(server.fetch("https://example.com/docs"))
     assert payloads == [{"url": "https://example.com/docs"}]
     assert hasattr(result, "content")
     assert getattr(result, "structured_content", None) is None
@@ -121,7 +121,7 @@ def test_fetch_compact_omits_empty_title(monkeypatch: pytest.MonkeyPatch) -> Non
         return make_response(200, {"title": "", "content": "Plain body"})
 
     monkeypatch.setattr(server, "_post_once", fake_post)
-    result = asyncio.run(server.deepseek_fetch("https://example.com/plain"))
+    result = asyncio.run(server.fetch("https://example.com/plain"))
     text = result.content[0].text
     assert "Fetched https://example.com/plain" in text
     assert "Title:" not in text
@@ -146,7 +146,7 @@ def test_fetch_compact_truncates_and_paginates_to_completion(
     monkeypatch.setattr(server, "_post_once", fake_post)
 
     first = asyncio.run(
-        server.deepseek_fetch("https://example.com/long", max_length=20_000, start_index=0)
+        server.fetch("https://example.com/long", max_length=20_000, start_index=0)
     )
     first_text = first.content[0].text
     assert first_text.startswith(server.EXTERNAL_WEB_CONTENT_NOTICE)
@@ -164,7 +164,7 @@ def test_fetch_compact_truncates_and_paginates_to_completion(
     assert next_offset == 20_000
 
     second = asyncio.run(
-        server.deepseek_fetch(
+        server.fetch(
             "https://example.com/long", max_length=50_000, start_index=next_offset
         )
     )
@@ -186,7 +186,7 @@ def test_fetch_compact_default_200k_dsh_cap(monkeypatch: pytest.MonkeyPatch) -> 
         return make_response(200, {"title": "Huge", "content": huge_body})
 
     monkeypatch.setattr(server, "_post_once", fake_post)
-    result = asyncio.run(server.deepseek_fetch("https://example.com/huge"))
+    result = asyncio.run(server.fetch("https://example.com/huge"))
     text = result.content[0].text
     assert huge_body[:200_000] in text
     assert len(text) > 200_000
@@ -212,7 +212,7 @@ def test_fetch_compact_small_max_length_is_accepted(
         return make_response(200, {"title": "Tiny", "content": "X" * 500})
 
     monkeypatch.setattr(server, "_post_once", fake_post)
-    result = asyncio.run(server.deepseek_fetch("https://example.com/tiny", max_length=max_length))
+    result = asyncio.run(server.fetch("https://example.com/tiny", max_length=max_length))
     text = result.content[0].text
     assert calls == 1
     assert server.EXTERNAL_WEB_CONTENT_NOTICE in text
@@ -235,7 +235,7 @@ def test_fetch_compact_start_index_past_end_is_graceful(
         return make_response(200, {"title": "Short", "content": "Hello"})
 
     monkeypatch.setattr(server, "_post_once", fake_post)
-    result = asyncio.run(server.deepseek_fetch("https://example.com/short", start_index=999))
+    result = asyncio.run(server.fetch("https://example.com/short", start_index=999))
     text = result.content[0].text
     assert "Fetched https://example.com/short" in text
     assert "999" in text
@@ -257,7 +257,7 @@ def test_fetch_compact_malformed_upstream_is_sanitized(
 
     monkeypatch.setattr(server, "_post_once", fake_post)
     with pytest.raises(ToolError) as caught:
-        asyncio.run(server.deepseek_fetch("https://example.com/bad"))
+        asyncio.run(server.fetch("https://example.com/bad"))
     msg = str(caught.value)
     assert "raw" in msg
     assert "SECRET_TITLE" not in msg
@@ -283,7 +283,7 @@ def test_fetch_raw_mode_passthrough_and_invalid_params_rejected(
 
     monkeypatch.setattr(server, "_post_once", fake_post)
     out = asyncio.run(
-        server.deepseek_fetch(
+        server.fetch(
             "https://example.com/raw", max_length=1, start_index=50, response_format="raw"
         )
     )
@@ -301,7 +301,7 @@ def test_fetch_raw_mode_passthrough_and_invalid_params_rejected(
         {"start_index": False},
     ):
         with pytest.raises(ToolError):
-            asyncio.run(server.deepseek_fetch("https://example.com/raw", **bad_kwargs))
+            asyncio.run(server.fetch("https://example.com/raw", **bad_kwargs))
     assert calls == 1
 
 
@@ -309,7 +309,7 @@ def test_stdio_field_level_validation_errors_hide_values_and_unknown_keys() -> N
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         client.initialize()
 
-        resp1 = client.call_tool("deepseek_search", {"query": "hello", "count": 999})
+        resp1 = client.call_tool("search", {"query": "hello", "count": 999})
         r1 = tool_result(resp1)
         assert r1.get("isError") is True
         t1 = tool_text(resp1)
@@ -317,7 +317,7 @@ def test_stdio_field_level_validation_errors_hide_values_and_unknown_keys() -> N
         assert "count" in t1
         assert "999" not in t1
 
-        resp2 = client.call_tool("deepseek_fetch", {"url": 7})
+        resp2 = client.call_tool("fetch", {"url": 7})
         r2 = tool_result(resp2)
         assert r2.get("isError") is True
         t2 = tool_text(resp2)
@@ -325,7 +325,7 @@ def test_stdio_field_level_validation_errors_hide_values_and_unknown_keys() -> N
         assert "url" in t2
 
         resp3 = client.call_tool(
-            "deepseek_fetch",
+            "fetch",
             {
                 "url": "https://example.com",
                 "SECRET_KEY_NAME": "SECRET_KEY_VALUE",
@@ -340,7 +340,7 @@ def test_stdio_field_level_validation_errors_hide_values_and_unknown_keys() -> N
 
         # 5+ unknown keys plus a real declared-field error: deduplication preserves the real field.
         resp4 = client.call_tool(
-            "deepseek_fetch",
+            "fetch",
             {
                 "url": "https://example.com",
                 "max_length": 0,
@@ -380,7 +380,7 @@ def test_fetch_compact_oversized_title_cannot_evict_notice_or_body(
 
     monkeypatch.setattr(server, "_post_once", fake_post)
     result = asyncio.run(
-        server.deepseek_fetch("https://example.com/huge-title", max_length=20_000)
+        server.fetch("https://example.com/huge-title", max_length=20_000)
     )
     text = result.content[0].text
     assert len(text) > 20_000
@@ -400,7 +400,7 @@ def test_stdio_fetch_compact_wire_single_channel_and_pagination() -> None:
             StubReply(200, {"title": "Wire Title", "content": long_body}),
         )
         r1 = client.call_tool(
-            "deepseek_fetch",
+            "fetch",
             {"url": "https://example.com/wire", "max_length": 20_000},
         )
         res1 = tool_result(r1)
@@ -421,7 +421,7 @@ def test_stdio_fetch_compact_wire_single_channel_and_pagination() -> None:
         next_offset = int(digits)
 
         r2 = client.call_tool(
-            "deepseek_fetch",
+            "fetch",
             {"url": "https://example.com/wire", "max_length": 50_000, "start_index": next_offset},
         )
         res2 = tool_result(r2)

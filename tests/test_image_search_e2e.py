@@ -84,15 +84,15 @@ def max_length(property_schema: dict[str, Any]) -> int:
 def test_stdio_image_search_schema_and_default_compact_returns_only_text_links() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.7.0"
+        assert initialization["serverInfo"]["version"] == "0.8.0"
         tools = client.list_tools()
         assert [tool["name"] for tool in tools] == [
-            "deepseek_search",
-            "deepseek_fetch",
-            "deepseek_image_search",
+            "search",
+            "fetch",
+            "image_search",
         ]
         by_name = {tool["name"]: tool for tool in tools}
-        image_tool = by_name["deepseek_image_search"]
+        image_tool = by_name["image_search"]
         image_input = image_tool["inputSchema"]
         props = image_input["properties"]
         assert "api_key" not in props
@@ -146,7 +146,7 @@ def test_stdio_image_search_schema_and_default_compact_returns_only_text_links()
 
         upstream.enqueue(StubReply(200, SUCCESS_IMAGE_TEXT))
         response = client.call_tool(
-            "deepseek_image_search",
+            "image_search",
             {"type": "text_to_image", "query": "海报"},
         )
         result = tool_result(response)
@@ -200,7 +200,7 @@ def test_stdio_image_search_include_all_links_is_text_only_opt_in() -> None:
         for arguments, expected_body in cases:
             upstream.enqueue(StubReply(200, SUCCESS_IMAGE_TEXT))
             response = client.call_tool(
-                "deepseek_image_search",
+                "image_search",
                 {**arguments, "include_all_image_links": True},
             )
             result = tool_result(response)
@@ -231,7 +231,7 @@ def test_stdio_image_search_url_region_raw_and_base64_paths() -> None:
         upstream.enqueue(StubReply(200, raw), StubReply(200, SUCCESS_IMAGE_URL))
 
         raw_response = client.call_tool(
-            "deepseek_image_search",
+            "image_search",
             {
                 "type": "image_to_image",
                 "query": "同风格海报",
@@ -258,7 +258,7 @@ def test_stdio_image_search_url_region_raw_and_base64_paths() -> None:
         assert "body text stays in raw" in tool_text(raw_response)
 
         compact_response = client.call_tool(
-            "deepseek_image_search",
+            "image_search",
             {"type": "image_to_image", "image": {"base64": "aGVsbG8="}},
         )
         compact_result = tool_result(compact_response)
@@ -397,7 +397,7 @@ def test_stdio_image_search_invalid_inputs_are_rejected_before_http() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         client.initialize()
         for arguments in invalid_arguments:
-            response = client.call_tool("deepseek_image_search", arguments)
+            response = client.call_tool("image_search", arguments)
             result = tool_result(response)
             assert result.get("isError") is True, (arguments, response)
             text = tool_text(response)
@@ -410,14 +410,14 @@ def test_stdio_image_search_invalid_inputs_are_rejected_before_http() -> None:
 @pytest.mark.parametrize(
     ("name", "arguments"),
     [
-        ("deepseek_search", {"query": "SECRET_QUERY_MARKER" + "x" * 10010}),
-        ("deepseek_search", {"query": "x", "extra": "SECRET_EXTRA_MARKER"}),
+        ("search", {"query": "SECRET_QUERY_MARKER" + "x" * 10010}),
+        ("search", {"query": "x", "extra": "SECRET_EXTRA_MARKER"}),
         (
-            "deepseek_fetch",
+            "fetch",
             {"url": "https://example.com/SECRET_URL_MARKER" + "a" * 8192},
         ),
-        ("deepseek_fetch", {"url": "https://example.com", "extra": "SECRET_EXTRA_MARKER"}),
-        ("deepseek_fetch", {"url": 7}),
+        ("fetch", {"url": "https://example.com", "extra": "SECRET_EXTRA_MARKER"}),
+        ("fetch", {"url": 7}),
     ],
 )
 def test_stdio_validation_errors_do_not_echo_sensitive_values(
@@ -456,7 +456,7 @@ def test_stdio_image_compact_malformed_success_is_sanitized() -> None:
         client.initialize()
         upstream.enqueue(StubReply(200, malformed))
         response = client.call_tool(
-            "deepseek_image_search", {"type": "text_to_image", "query": "malformed"}
+            "image_search", {"type": "text_to_image", "query": "malformed"}
         )
         result = tool_result(response)
         assert result.get("isError") is True
@@ -476,7 +476,7 @@ def test_stdio_oversized_image_base64_is_rejected_without_echo_or_http() -> None
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         client.initialize()
         response = client.call_tool(
-            "deepseek_image_search",
+            "image_search",
             {"type": "image_to_image", "image": {"base64": oversized}},
             timeout=60,
         )

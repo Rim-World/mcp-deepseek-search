@@ -10,7 +10,7 @@ import httpx2
 import pytest
 from fastmcp.exceptions import ToolError
 
-from deepseek_scout_mcp import server
+from mcp_deepseek_search import server
 
 
 SUCCESS_SEARCH: dict[str, Any] = {
@@ -104,14 +104,14 @@ def invoke_search(**overrides: Any) -> dict[str, Any]:
     # 保留旧用例的 raw 兼容断言；新默认 compact 见 test_search_format.py。
     arguments: dict[str, Any] = {"query": "hello", "count": 1, "response_format": "raw"}
     arguments.update(overrides)
-    return asyncio.run(server.deepseek_search(**arguments))
+    return asyncio.run(server.search(**arguments))
 
 
 def invoke_fetch(url: str, **overrides: Any) -> Any:
     # 保留旧用例的 raw 兼容断言；新默认 compact 见 test_core_improvements_040.py。
     arguments: dict[str, Any] = {"response_format": "raw"}
     arguments.update(overrides)
-    return asyncio.run(server.deepseek_fetch(url, **arguments))
+    return asyncio.run(server.fetch(url, **arguments))
 
 
 @pytest.mark.parametrize("operation", ["search", "fetch"])

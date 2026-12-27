@@ -46,7 +46,7 @@ def test_stdio_cancelled_call_stops_retries_and_server_stays_responsive() -> Non
 
         request_id = client.begin_request(
             "tools/call",
-            {"name": "deepseek_search", "arguments": {"query": "cancel me", "count": 1}},
+            {"name": "search", "arguments": {"query": "cancel me", "count": 1}},
         )
         upstream.wait_for_requests(1)
         client.cancel(request_id)
@@ -74,7 +74,7 @@ def test_stdio_closed_stdin_cancels_in_flight_retry() -> None:
             client.initialize()
             client.begin_request(
                 "tools/call",
-                {"name": "deepseek_search", "arguments": {"query": "disconnect me", "count": 1}},
+                {"name": "search", "arguments": {"query": "disconnect me", "count": 1}},
             )
             upstream.wait_for_requests(1)
             client.close_stdin()
@@ -102,7 +102,7 @@ def test_stdio_total_deadline_stops_slow_streaming_response() -> None:
         ) as client:
             client.initialize()
             started = time.monotonic()
-            response = client.call_tool("deepseek_search", {"query": "slow trickle"})
+            response = client.call_tool("search", {"query": "slow trickle"})
             elapsed = time.monotonic() - started
             result = tool_result(response)
             assert result.get("isError") is True
@@ -134,7 +134,7 @@ def test_stdio_oversized_response_is_rejected_without_retry(status: int) -> None
             extra_env={"SCOUT_TEST_MAX_RESPONSE_BYTES": "256"},
         ) as client:
             client.initialize()
-            response = client.call_tool("deepseek_search", {"query": "large response"})
+            response = client.call_tool("search", {"query": "large response"})
             result = tool_result(response)
             assert result.get("isError") is True
             text = tool_text(response)
@@ -165,7 +165,7 @@ def test_stdio_oversized_compressed_response_is_bounded_after_decode() -> None:
             extra_env={"SCOUT_TEST_MAX_RESPONSE_BYTES": "256"},
         ) as client:
             client.initialize()
-            response = client.call_tool("deepseek_search", {"query": "gzip bomb"})
+            response = client.call_tool("search", {"query": "gzip bomb"})
             result = tool_result(response)
             assert result.get("isError") is True
             assert "limit" in tool_text(response).lower()
@@ -191,7 +191,7 @@ def test_stdio_raw_bytes_are_capped_before_empty_gzip_tail_is_consumed() -> None
         ) as client:
             client.initialize()
             started = time.monotonic()
-            response = client.call_tool("deepseek_search", {"query": "empty gzip tail"})
+            response = client.call_tool("search", {"query": "empty gzip tail"})
             elapsed = time.monotonic() - started
             result = tool_result(response)
             assert result.get("isError") is True
@@ -219,13 +219,13 @@ def test_stdio_search_rate_limit_is_shared_by_search_tools_and_recovers() -> Non
             },
         ) as client:
             client.initialize()
-            first = tool_result(client.call_tool("deepseek_search", {"query": "one"}))
+            first = tool_result(client.call_tool("search", {"query": "one"}))
             second = tool_result(
                 client.call_tool(
-                    "deepseek_image_search", {"type": "text_to_image", "query": "two"}
+                    "image_search", {"type": "text_to_image", "query": "two"}
                 )
             )
-            third_response = client.call_tool("deepseek_search", {"query": "three"})
+            third_response = client.call_tool("search", {"query": "three"})
             third = tool_result(third_response)
 
             assert first.get("isError", False) is False
@@ -234,23 +234,23 @@ def test_stdio_search_rate_limit_is_shared_by_search_tools_and_recovers() -> Non
             assert "rate limit" in tool_text(third_response).lower()
 
             fetch_ok = tool_result(
-                client.call_tool("deepseek_fetch", {"url": "https://example.com/ok"})
+                client.call_tool("fetch", {"url": "https://example.com/ok"})
             )
             fetch_limited = client.call_tool(
-                "deepseek_fetch", {"url": "https://example.com/limited"}
+                "fetch", {"url": "https://example.com/limited"}
             )
             assert fetch_ok.get("isError", False) is False
             assert tool_result(fetch_limited).get("isError") is True
             assert "rate limit" in tool_text(fetch_limited).lower()
             assert len(upstream.requests) == 3
             assert [tool["name"] for tool in client.list_tools()] == [
-                "deepseek_search",
-                "deepseek_fetch",
-                "deepseek_image_search",
+                "search",
+                "fetch",
+                "image_search",
             ]
 
             time.sleep(1.55)
-            recovered = tool_result(client.call_tool("deepseek_search", {"query": "five"}))
+            recovered = tool_result(client.call_tool("search", {"query": "five"}))
             assert recovered.get("isError", False) is False
             assert len(upstream.requests) == 4
 
@@ -269,10 +269,10 @@ def test_stdio_concurrency_limit_rejects_without_queueing_and_recovers() -> None
             client.initialize()
             first_id = client.begin_request(
                 "tools/call",
-                {"name": "deepseek_search", "arguments": {"query": "first"}},
+                {"name": "search", "arguments": {"query": "first"}},
             )
             upstream.wait_for_requests(1)
-            second_response = client.call_tool("deepseek_fetch", {"url": "https://example.com"})
+            second_response = client.call_tool("fetch", {"url": "https://example.com"})
             second = tool_result(second_response)
             assert second.get("isError") is True
             assert "concurrent" in tool_text(second_response).lower()
@@ -280,7 +280,7 @@ def test_stdio_concurrency_limit_rejects_without_queueing_and_recovers() -> None
 
             first = tool_result(client.wait_for_response(first_id, timeout=3))
             assert first.get("isError", False) is False
-            third = tool_result(client.call_tool("deepseek_fetch", {"url": "https://example.com/again"}))
+            third = tool_result(client.call_tool("fetch", {"url": "https://example.com/again"}))
             assert third.get("isError", False) is False
             assert len(upstream.requests) == 2
 
@@ -299,14 +299,14 @@ def test_stdio_cancel_during_backoff_prevents_the_next_attempt() -> None:
             client.initialize()
             request_id = client.begin_request(
                 "tools/call",
-                {"name": "deepseek_search", "arguments": {"query": "cancel backoff"}},
+                {"name": "search", "arguments": {"query": "cancel backoff"}},
             )
             upstream.wait_for_requests(1)
             upstream.wait_for_responses_sent(1)
             time.sleep(0.3)
             client.cancel(request_id)
 
-            next_response = client.call_tool("deepseek_search", {"query": "still available"})
+            next_response = client.call_tool("search", {"query": "still available"})
             next_result = tool_result(next_response)
             assert next_result.get("isError", False) is False
             assert len(upstream.requests) == 2
@@ -330,7 +330,7 @@ def test_stdio_closed_stdin_during_backoff_prevents_the_next_attempt() -> None:
             client.initialize()
             client.begin_request(
                 "tools/call",
-                {"name": "deepseek_search", "arguments": {"query": "close during backoff"}},
+                {"name": "search", "arguments": {"query": "close during backoff"}},
             )
             upstream.wait_for_requests(1)
             upstream.wait_for_responses_sent(1)
@@ -348,9 +348,9 @@ def test_stdio_closed_stdin_during_backoff_prevents_the_next_attempt() -> None:
 @pytest.mark.parametrize(
     ("name", "arguments"),
     [
-        ("deepseek_search", {"query": "strict", "count": True}),
-        ("deepseek_search", {"query": "strict", "count": "2"}),
-        ("deepseek_search", {"query": "strict", "need_content": 1}),
+        ("search", {"query": "strict", "count": True}),
+        ("search", {"query": "strict", "count": "2"}),
+        ("search", {"query": "strict", "need_content": 1}),
     ],
 )
 def test_stdio_strict_input_validation_rejects_coerced_types(

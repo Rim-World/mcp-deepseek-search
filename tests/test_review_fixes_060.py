@@ -8,7 +8,7 @@ import httpx2
 import pytest
 from fastmcp.exceptions import ToolError
 
-from deepseek_scout_mcp import server
+from mcp_deepseek_search import server
 from mcp_harness import McpStdioClient, StubReply, tool_result, tool_text
 from mcp_harness import _FakeUpstream as FakeUpstream
 
@@ -44,11 +44,11 @@ def test_060_fetch_schema_and_runtime_require_valid_body_budget(
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         client.initialize()
         tools = {tool["name"]: tool for tool in client.list_tools()}
-        schema = tools["deepseek_fetch"]["inputSchema"]["properties"]["max_length"]
+        schema = tools["fetch"]["inputSchema"]["properties"]["max_length"]
         assert schema["minimum"] == MIN_FETCH_LENGTH
         assert schema["maximum"] == 1_000_000
         assert schema["default"] == 200_000
-        start_schema = tools["deepseek_fetch"]["inputSchema"]["properties"]["start_index"]
+        start_schema = tools["fetch"]["inputSchema"]["properties"]["start_index"]
         assert start_schema["maximum"] == 16_777_216 == server.MAX_RESPONSE_BYTES
         assert server.FETCH_MAX_START_INDEX == 16_777_216
 
@@ -64,7 +64,7 @@ def test_060_fetch_schema_and_runtime_require_valid_body_budget(
     for invalid in (0, -1, 1_000_001):
         with pytest.raises(ToolError):
             asyncio.run(
-                server.deepseek_fetch(
+                server.fetch(
                     "https://example.com/tiny", max_length=invalid
                 )
             )
@@ -207,20 +207,20 @@ def test_060_rate_limit_counts_each_http_attempt_including_retries(
     monkeypatch.setattr(server, "_post_once", fake_post)
     monkeypatch.setattr(server, "_sleep", fake_sleep)
 
-    result = asyncio.run(server.deepseek_search(query="quota probe", count=1))
+    result = asyncio.run(server.search(query="quota probe", count=1))
     assert getattr(result, "content", None) is not None
     assert calls == 3
     assert sleeps == [0.0, 0.0]
 
     with pytest.raises(ToolError) as caught:
-        asyncio.run(server.deepseek_search(query="quota probe 2", count=1))
+        asyncio.run(server.search(query="quota probe 2", count=1))
     message = str(caught.value).lower()
     assert calls == 3
     assert "rate limit" in message and "search" in message
     assert "3 http attempts" in message and "10 seconds" in message
 
     clock[0] += 10.0
-    resumed = asyncio.run(server.deepseek_search(query="after window", count=1))
+    resumed = asyncio.run(server.search(query="after window", count=1))
     assert getattr(resumed, "content", None) is not None
     assert calls == 4
 
@@ -258,7 +258,7 @@ def test_060_connect_retry_backoff_releases_inflight_slot(
     monkeypatch.setattr(server, "_post_once", fake_post)
     monkeypatch.setattr(server, "_sleep", fake_sleep)
 
-    result = asyncio.run(server.deepseek_search(query="retry slot", count=1))
+    result = asyncio.run(server.search(query="retry slot", count=1))
     assert getattr(result, "content", None) is not None
     assert calls == 2
     assert slot_free_during_sleep == [True]
@@ -284,13 +284,13 @@ def test_060_local_rejections_do_not_consume_search_quota(
 
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     with pytest.raises(ToolError):
-        asyncio.run(server.deepseek_search(query="no key"))
+        asyncio.run(server.search(query="no key"))
     with pytest.raises(ToolError):
-        asyncio.run(server.deepseek_search(query="bad count", count=999))
+        asyncio.run(server.search(query="bad count", count=999))
     assert calls == 0
 
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
-    result = asyncio.run(server.deepseek_search(query="valid"))
+    result = asyncio.run(server.search(query="valid"))
     assert getattr(result, "content", None) is not None
     assert calls == 1
 
@@ -310,17 +310,17 @@ def test_060_stdio_schema_rejection_does_not_consume_rate_limit() -> None:
         ) as client:
             client.initialize()
             bad = client.call_tool(
-                "deepseek_search", {"query": "bad", "count": 999}
+                "search", {"query": "bad", "count": 999}
             )
             assert tool_result(bad).get("isError") is True
             assert len(upstream.requests) == 0
 
-            ok = client.call_tool("deepseek_search", {"query": "good"})
+            ok = client.call_tool("search", {"query": "good"})
             assert tool_result(ok).get("isError", False) is False
             assert len(upstream.requests) == 1
 
             limited_response = client.call_tool(
-                "deepseek_search", {"query": "second"}
+                "search", {"query": "second"}
             )
             assert tool_result(limited_response).get("isError") is True
             limited = tool_text(limited_response).lower()

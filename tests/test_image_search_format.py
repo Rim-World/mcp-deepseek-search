@@ -9,7 +9,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
 
-from deepseek_scout_mcp import server
+from mcp_deepseek_search import server
 from test_server_unit import install_post, make_response
 
 
@@ -76,7 +76,7 @@ def response(*items: dict[str, Any], search_type: str = "text_to_image") -> dict
 
 
 def invoke(**arguments: Any) -> Any:
-    return asyncio.run(server.deepseek_image_search(**arguments))
+    return asyncio.run(server.image_search(**arguments))
 
 
 def invoke_text(**overrides: Any) -> Any:
@@ -838,7 +838,7 @@ def test_image_missing_api_key_returns_tool_error_before_http(
         invoke_text()
 
     assert "DEEPSEEK_API_KEY" in str(caught.value)
-    assert "deepseek_image_search" in str(caught.value)
+    assert "image_search" in str(caught.value)
     assert stub.calls == []
 
 

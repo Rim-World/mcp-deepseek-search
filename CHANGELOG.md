@@ -1,8 +1,18 @@
 # Changelog
 
-本文件记录 `deepseek-scout-mcp` 各版本的用户可见变化，遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构，版本号遵循 Semantic Versioning。本文件不复述内部施工过程。
+本文件记录 `mcp-deepseek-search` 各版本的用户可见变化，遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 的结构，版本号遵循 Semantic Versioning。本文件不复述内部施工过程。
 
 ## [Unreleased]
+
+## [0.8.0] - 2026-12-28
+
+### Changed
+
+- **项目与发行包更名**：项目、GitHub 仓库、Python 发行包与命令行入口改为 `mcp-deepseek-search`，Python 导入包改为 `mcp_deepseek_search`；源码仓库保留上游与既有提交历史，作为独立仓库发布。
+- **MCP 身份与工具更名（破坏性）**：MCP 服务端协议名称改为 `mcp-deepseek-search`。服务端登记的 `deepseek_search`、`deepseek_fetch`、`deepseek_image_search` 改为 `search`、`fetch`、`image_search`；现有宿主配置如直接调用旧工具名需要同步迁移。本地 DSH 接入配置的服务别名改为 `deepseek`。
+- **模型可见名称**：DSH 与 Claude Code 仍由宿主添加命名空间。服务别名配置为 `deepseek` 时，模型看到 `mcp__deepseek__search`、`mcp__deepseek__fetch`、`mcp__deepseek__image_search`。
+- **运行行为不变**：三个工具的输入、输出、`compact`／`raw` 契约、参数校验、错误映射、限流、超时、重试、计费与安全边界保持 0.7.0 的实现。本版只更改项目标识、MCP 身份、工具名、文档与配置。
+- 版本升为 `0.8.0`。
 
 ## [0.7.0] - 2026-12-27
 

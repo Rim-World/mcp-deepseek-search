@@ -8,7 +8,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
 
-from deepseek_scout_mcp import server
+from mcp_deepseek_search import server
 from test_server_unit import install_post, make_response
 
 
@@ -95,7 +95,7 @@ def fetch_header(url: str, title: str | None = "Short") -> str:
 def test_070_fetch_schema_uses_body_only_character_budget() -> None:
     raw_tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
     tools = {name: tool.parameters for name, tool in raw_tools.items()}
-    fetch = tools["deepseek_fetch"]
+    fetch = tools["fetch"]
     max_length = fetch["properties"]["max_length"]
     start_index = fetch["properties"]["start_index"]
     assert max_length["minimum"] == 1
@@ -105,8 +105,8 @@ def test_070_fetch_schema_uses_body_only_character_budget() -> None:
     assert start_index["maximum"] == 16_777_216 == server.MAX_RESPONSE_BYTES
     assert "UTF-16" not in max_length["description"]
     assert "UTF-16" not in start_index["description"]
-    assert "UTF-16" not in raw_tools["deepseek_fetch"].description
-    for name in ("deepseek_search", "deepseek_image_search"):
+    assert "UTF-16" not in raw_tools["fetch"].description
+    for name in ("search", "image_search"):
         loc = tools[name]["properties"]["localization"]
         assert loc["maxLength"] == 64
         assert "omit" in loc["description"].lower()
@@ -147,7 +147,7 @@ def test_070_fetch_unicode_character_pagination_with_emoji() -> None:
         fetch_header(url, "Emoji")
         + "甲😀乙"
         + "\n\n(Content truncated at Unicode character offset 3 of 7. "
-        "Call deepseek_fetch with start_index=3 to continue reading, or fetch a more specific URL.)"
+        "Call fetch with start_index=3 to continue reading, or fetch a more specific URL.)"
     )
     assert first_fetch_offset(first) == 3
 
@@ -196,7 +196,7 @@ def test_070_fetch_default_200k_limits_only_body_and_uses_character_offsets(
     body = "😀" * 250_000
     stub = install_post(monkeypatch, make_response(200, {"title": "Huge", "content": body}))
 
-    result = asyncio.run(server.deepseek_fetch("https://example.com/huge"))
+    result = asyncio.run(server.fetch("https://example.com/huge"))
     assert isinstance(result, ToolResult)
     text = result.content[0].text
     body_start = len(fetch_header("https://example.com/huge", "Huge"))
@@ -214,7 +214,7 @@ def test_070_fetch_raw_passes_whole_body_and_accepts_small_body_budget(
     raw = {"title": "Raw", "content": "完整正文", "extra": {"kept": True}}
     stub = install_post(monkeypatch, make_response(200, raw))
     out = asyncio.run(
-        server.deepseek_fetch(
+        server.fetch(
             "https://example.com/raw",
             max_length=1,
             start_index=16_777_216,
@@ -244,7 +244,7 @@ def test_070_fetch_invalid_arguments_stay_local(
 ) -> None:
     stub = install_post(monkeypatch)
     with pytest.raises(ToolError):
-        asyncio.run(server.deepseek_fetch("https://example.com", **kwargs))
+        asyncio.run(server.fetch("https://example.com", **kwargs))
     assert stub.calls == []
 
 
@@ -457,9 +457,9 @@ def test_070_valid_localization_is_forwarded_for_search_and_images(
         make_response(200, search_payload()),
         make_response(200, image_payload()),
     )
-    asyncio.run(server.deepseek_search(query="q", localization=value, response_format="raw"))
+    asyncio.run(server.search(query="q", localization=value, response_format="raw"))
     asyncio.run(
-        server.deepseek_image_search(
+        server.image_search(
             type="text_to_image", query="q", localization=value, response_format="raw"
         )
     )
@@ -490,8 +490,8 @@ def test_070_invalid_localization_is_rejected_locally_without_echo(
 ) -> None:
     stub = install_post(monkeypatch)
     for invoke in (
-        lambda: server.deepseek_search(query="q", localization=value),
-        lambda: server.deepseek_image_search(
+        lambda: server.search(query="q", localization=value),
+        lambda: server.image_search(
             type="text_to_image", query="q", localization=value
         ),
     ):
@@ -508,9 +508,9 @@ def test_070_localization_schema_rejects_65_chars_before_http(
     stub = install_post(monkeypatch)
     value = "1" * 65
     for invoke in (
-        lambda: asyncio.run(server.deepseek_search(query="q", localization=value)),
+        lambda: asyncio.run(server.search(query="q", localization=value)),
         lambda: asyncio.run(
-            server.deepseek_image_search(type="text_to_image", query="q", localization=value)
+            server.image_search(type="text_to_image", query="q", localization=value)
         ),
     ):
         with pytest.raises((ToolError, ValueError, TypeError)):
@@ -560,17 +560,17 @@ def test_070_raw_modes_keep_untrusted_payload_unchanged(
         make_response(200, raw_image),
         make_response(200, {"title": "Raw\n## raw", "content": "x" * 250_000}),
     )
-    assert asyncio.run(server.deepseek_search(query="q", response_format="raw")) == malicious_search
+    assert asyncio.run(server.search(query="q", response_format="raw")) == malicious_search
     assert (
         asyncio.run(
-            server.deepseek_image_search(
+            server.image_search(
                 type="text_to_image", query="q", response_format="raw"
             )
         )
         == raw_image
     )
     fetched = asyncio.run(
-        server.deepseek_fetch(
+        server.fetch(
             "https://example.com/raw", max_length=1, response_format="raw"
         )
     )
@@ -595,7 +595,7 @@ def test_070_search_compact_footer_and_single_channel_still_intact(
     monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
     raw = search_payload(search_item())
     install_post(monkeypatch, make_response(200, raw))
-    result = asyncio.run(server.deepseek_search(query="q"))
+    result = asyncio.run(server.search(query="q"))
     assert isinstance(result, ToolResult)
     assert result.structured_content is None
     assert len(result.content) == 1
@@ -608,7 +608,7 @@ def test_070_search_compact_footer_and_single_channel_still_intact(
     )
     image_raw = image_payload(image_item(image={"url": None, "thumbnail_url": None, "image_alt": ""}))
     install_post(monkeypatch, make_response(200, image_raw))
-    image_result = asyncio.run(server.deepseek_image_search(type="text_to_image", query="q"))
+    image_result = asyncio.run(server.image_search(type="text_to_image", query="q"))
     assert isinstance(image_result, ToolResult)
     assert image_result.structured_content is None
     assert IMAGE_FOOTER in image_result.content[0].text

@@ -39,18 +39,18 @@ def string_branch(property_schema: dict[str, Any]) -> dict[str, Any]:
 def test_stdio_initialize_version_tools_and_input_schemas() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.7.0"
+        assert initialization["serverInfo"]["version"] == "0.8.0"
         assert initialization["protocolVersion"] == "2025-06-18"
 
         tools = client.list_tools()
         assert [tool["name"] for tool in tools] == [
-            "deepseek_search",
-            "deepseek_fetch",
-            "deepseek_image_search",
+            "search",
+            "fetch",
+            "image_search",
         ]
         by_name = {tool["name"]: tool for tool in tools}
 
-        search_input = by_name["deepseek_search"]["inputSchema"]
+        search_input = by_name["search"]["inputSchema"]
         search_props = search_input["properties"]
         assert "api_key" not in search_props
         assert set(search_input["required"]) == {"query"}
@@ -70,9 +70,9 @@ def test_stdio_initialize_version_tools_and_input_schemas() -> None:
         assert search_props["response_format"]["type"] == "string"
         assert search_props["response_format"]["enum"] == ["compact", "raw"]
         assert search_props["response_format"]["default"] == "compact"
-        assert not by_name["deepseek_search"].get("outputSchema")
+        assert not by_name["search"].get("outputSchema")
 
-        fetch_input = by_name["deepseek_fetch"]["inputSchema"]
+        fetch_input = by_name["fetch"]["inputSchema"]
         fetch_props = fetch_input["properties"]
         assert set(fetch_props) == {"url", "max_length", "start_index", "response_format"}
         assert fetch_input["required"] == ["url"]
@@ -85,14 +85,14 @@ def test_stdio_search_and_fetch_success_paths() -> None:
         client.initialize()
         tools = client.list_tools()
         assert {tool["name"] for tool in tools} == {
-            "deepseek_search",
-            "deepseek_fetch",
-            "deepseek_image_search",
+            "search",
+            "fetch",
+            "image_search",
         }
 
         upstream.enqueue(StubReply(200, SUCCESS_SEARCH))
         response = client.call_tool(
-            "deepseek_search",
+            "search",
             {
                 "query": "DeepSeek 文档",
                 "count": 2,
@@ -116,7 +116,7 @@ def test_stdio_search_and_fetch_success_paths() -> None:
 
         upstream.enqueue(StubReply(200, SUCCESS_FETCH))
         response = client.call_tool(
-            "deepseek_fetch",
+            "fetch",
             {"url": "https://example.com/a?x=1", "response_format": "raw"},
         )
         result = tool_result(response)
@@ -136,15 +136,15 @@ def test_stdio_missing_key_is_tool_error_and_makes_no_http_request() -> None:
             client.initialize()
             tools = client.list_tools()
             assert {tool["name"] for tool in tools} == {
-                "deepseek_search",
-                "deepseek_fetch",
-                "deepseek_image_search",
+                "search",
+                "fetch",
+                "image_search",
             }
 
             for name, arguments in (
-                ("deepseek_search", {"query": "missing key", "count": 1}),
-                ("deepseek_fetch", {"url": "https://example.com"}),
-                ("deepseek_image_search", {"type": "text_to_image", "query": "missing key"}),
+                ("search", {"query": "missing key", "count": 1}),
+                ("fetch", {"url": "https://example.com"}),
+                ("image_search", {"type": "text_to_image", "query": "missing key"}),
             ):
                 response = client.call_tool(name, arguments)
                 result = tool_result(response)
@@ -156,16 +156,16 @@ def test_stdio_missing_key_is_tool_error_and_makes_no_http_request() -> None:
 
 def test_stdio_invalid_inputs_are_rejected_before_http() -> None:
     invalid_calls: list[tuple[str, dict[str, Any]]] = [
-        ("deepseek_search", {"query": ""}),
-        ("deepseek_search", {"query": "   "}),
-        ("deepseek_search", {"query": "x" * 10001}),
-        ("deepseek_search", {"query": "hello", "count": 0}),
-        ("deepseek_search", {"query": "hello", "count": 51}),
-        ("deepseek_search", {"query": "hello", "ori_question": "x" * 10001}),
-        ("deepseek_fetch", {"url": ""}),
-        ("deepseek_fetch", {"url": "ftp://example.com/file"}),
-        ("deepseek_fetch", {"url": "https://user:secret@example.com/path"}),
-        ("deepseek_fetch", {"url": "https://example.com/" + "a" * 8192}),
+        ("search", {"query": ""}),
+        ("search", {"query": "   "}),
+        ("search", {"query": "x" * 10001}),
+        ("search", {"query": "hello", "count": 0}),
+        ("search", {"query": "hello", "count": 51}),
+        ("search", {"query": "hello", "ori_question": "x" * 10001}),
+        ("fetch", {"url": ""}),
+        ("fetch", {"url": "ftp://example.com/file"}),
+        ("fetch", {"url": "https://user:secret@example.com/path"}),
+        ("fetch", {"url": "https://example.com/" + "a" * 8192}),
     ]
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         client.initialize()
@@ -186,7 +186,7 @@ def test_stdio_upstream_errors_are_tool_errors_not_success_payloads() -> None:
         upstream.enqueue(
             StubReply(400, upstream_error("bad query from upstream", "invalid_request_error"))
         )
-        response = client.call_tool("deepseek_search", {"query": "bad upstream case", "count": 1})
+        response = client.call_tool("search", {"query": "bad upstream case", "count": 1})
         result = tool_result(response)
         assert result.get("isError") is True
         text = tool_text(response)
@@ -198,7 +198,7 @@ def test_stdio_upstream_errors_are_tool_errors_not_success_payloads() -> None:
         upstream.enqueue(
             StubReply(403, upstream_error("blocked by policy", "permission_error"))
         )
-        response = client.call_tool("deepseek_fetch", {"url": "https://example.com/blocked"})
+        response = client.call_tool("fetch", {"url": "https://example.com/blocked"})
         result = tool_result(response)
         assert result.get("isError") is True
         assert "HTTP 403" in tool_text(response)
@@ -233,7 +233,7 @@ def test_stdio_retries_429_then_succeeds_and_exhausts_persistent_500() -> None:
         )
 
         response = client.call_tool(
-            "deepseek_search", {"query": "retry me", "count": 1, "response_format": "raw"}
+            "search", {"query": "retry me", "count": 1, "response_format": "raw"}
         )
         result = tool_result(response)
         assert result.get("isError", False) is False
@@ -244,7 +244,7 @@ def test_stdio_retries_429_then_succeeds_and_exhausts_persistent_500() -> None:
             "/v1/tools/search",
         ]
 
-        response = client.call_tool("deepseek_fetch", {"url": "https://example.com"})
+        response = client.call_tool("fetch", {"url": "https://example.com"})
         result = tool_result(response)
         assert result.get("isError") is True
         text = tool_text(response)
@@ -265,7 +265,7 @@ def test_stdio_non_json_502_is_a_sanitized_tool_error() -> None:
             )
         )
 
-        response = client.call_tool("deepseek_search", {"query": "bad gateway"})
+        response = client.call_tool("search", {"query": "bad gateway"})
         result = tool_result(response)
         assert result.get("isError") is True
         text = tool_text(response)
@@ -287,7 +287,7 @@ def test_stdio_redirect_is_not_followed() -> None:
             )
         )
 
-        response = client.call_tool("deepseek_search", {"query": "redirect check", "count": 1})
+        response = client.call_tool("search", {"query": "redirect check", "count": 1})
         result = tool_result(response)
         assert result.get("isError") is True
         text = tool_text(response)
@@ -306,16 +306,16 @@ def test_stdio_cp936_without_banner_suppression_has_valid_utf8_stderr() -> None:
             remove_env=("FASTMCP_SHOW_SERVER_BANNER",),
         ) as client:
             initialization = client.initialize()
-            assert initialization["serverInfo"]["name"] == "DeepSeek Scout"
+            assert initialization["serverInfo"]["name"] == "mcp-deepseek-search"
             tools = client.list_tools()
             assert {tool["name"] for tool in tools} == {
-                "deepseek_search",
-                "deepseek_fetch",
-                "deepseek_image_search",
+                "search",
+                "fetch",
+                "image_search",
             }
             upstream.enqueue(StubReply(200, SUCCESS_SEARCH))
             response = client.call_tool(
-                "deepseek_search", {"query": "编码测试", "count": 1, "response_format": "raw"}
+                "search", {"query": "编码测试", "count": 1, "response_format": "raw"}
             )
             result = tool_result(response)
             assert result.get("isError", False) is False
@@ -339,7 +339,7 @@ def test_stdio_actual_read_timeout_is_not_retried_as_ambiguous() -> None:
         ) as client:
             client.initialize()
             started = time.monotonic()
-            response = client.call_tool("deepseek_search", {"query": "slow upstream"})
+            response = client.call_tool("search", {"query": "slow upstream"})
             elapsed = time.monotonic() - started
             result = tool_result(response)
             assert result.get("isError") is True
@@ -370,7 +370,7 @@ def test_stdio_preserves_nonempty_search_results_in_structured_content() -> None
         client.initialize()
         upstream.enqueue(StubReply(200, payload))
         response = client.call_tool(
-            "deepseek_search", {"query": "example", "count": 1, "response_format": "raw"}
+            "search", {"query": "example", "count": 1, "response_format": "raw"}
         )
         result = tool_result(response)
         assert result.get("isError", False) is False
@@ -419,7 +419,7 @@ def test_stdio_compact_is_single_channel_markdown_and_raw_is_full_json() -> None
         client.initialize()
         upstream.enqueue(StubReply(200, payload), StubReply(200, payload))
 
-        compact_response = client.call_tool("deepseek_search", {"query": "example"})
+        compact_response = client.call_tool("search", {"query": "example"})
         compact_result = tool_result(compact_response)
         assert compact_result.get("isError", False) is False
         assert "structuredContent" not in compact_result
@@ -432,7 +432,7 @@ def test_stdio_compact_is_single_channel_markdown_and_raw_is_full_json() -> None
         }
 
         raw_response = client.call_tool(
-            "deepseek_search",
+            "search",
             {"query": "example", "response_format": "raw", "count": 50, "need_content": True},
         )
         raw_result = tool_result(raw_response)
@@ -454,7 +454,7 @@ def test_stdio_compact_rejections_happen_before_http() -> None:
             {"query": "bad format", "response_format": "json"},
             {"query": "bad type", "response_format": 1},
         ):
-            response = client.call_tool("deepseek_search", arguments)
+            response = client.call_tool("search", arguments)
             result = tool_result(response)
             assert result.get("isError") is True, (arguments, response)
             assert tool_text(response).strip(), (arguments, response)

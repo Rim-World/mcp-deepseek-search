@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from deepseek_scout_mcp import server
+from mcp_deepseek_search import server
 from mcp_harness import McpStdioClient, StubReply, tool_result, tool_text
 from mcp_harness import _FakeUpstream as FakeUpstream
 
@@ -63,7 +63,7 @@ FETCH_PAYLOAD: dict[str, Any] = {
 def test_050_license_reverted_to_pure_mit_preserving_upstream() -> None:
     pyproject = tomllib.loads((SRC_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     project = pyproject["project"]
-    assert project["version"] == "0.7.0"
+    assert project["version"] == "0.8.0"
     assert project["license"] == "MIT"
     assert project["license-files"] == ["LICENSE"]
 
@@ -74,7 +74,7 @@ def test_050_license_reverted_to_pure_mit_preserving_upstream() -> None:
 
 
 def test_050_official_per_endpoint_qps_rate_limit_constants_and_guards() -> None:
-    assert server.__version__ == "0.7.0"
+    assert server.__version__ == "0.8.0"
     assert server.SEARCH_RATE_LIMIT_QPS == 100
     assert server.FETCH_RATE_LIMIT_QPS == 25
     assert server.RATE_LIMIT_WINDOW_SECONDS == 1.0
@@ -139,12 +139,12 @@ def test_050_stdio_search_and_fetch_rate_limits_are_independent_and_unknown_tool
             assert "error" in unk_resp or tool_result(unk_resp).get("isError") is True
 
             # Search + Image Search share the Search bucket (limit=2 per 1 second).
-            s1 = tool_result(client.call_tool("deepseek_search", {"query": "q1"}))
+            s1 = tool_result(client.call_tool("search", {"query": "q1"}))
             s2 = tool_result(
-                client.call_tool("deepseek_image_search", {"type": "text_to_image", "query": "q2"})
+                client.call_tool("image_search", {"type": "text_to_image", "query": "q2"})
             )
             s3_resp = client.call_tool(
-                "deepseek_image_search", {"type": "text_to_image", "query": "q3"}
+                "image_search", {"type": "text_to_image", "query": "q3"}
             )
             s3 = tool_result(s3_resp)
             s3_text = tool_text(s3_resp)
@@ -155,8 +155,8 @@ def test_050_stdio_search_and_fetch_rate_limits_are_independent_and_unknown_tool
             assert "2 HTTP attempts per 1 second." in s3_text
 
             # Fetch has its own independent bucket (limit=1 per 1 second).
-            f1 = tool_result(client.call_tool("deepseek_fetch", {"url": "https://example.com/1"}))
-            f2_resp = client.call_tool("deepseek_fetch", {"url": "https://example.com/2"})
+            f1 = tool_result(client.call_tool("fetch", {"url": "https://example.com/1"}))
+            f2_resp = client.call_tool("fetch", {"url": "https://example.com/2"})
             f2 = tool_result(f2_resp)
             f2_text = tool_text(f2_resp)
             assert f1.get("isError", False) is False
@@ -167,8 +167,8 @@ def test_050_stdio_search_and_fetch_rate_limits_are_independent_and_unknown_tool
 
             # Both buckets recover after window elapses.
             time.sleep(1.05)
-            s4 = tool_result(client.call_tool("deepseek_search", {"query": "q4"}))
-            f3 = tool_result(client.call_tool("deepseek_fetch", {"url": "https://example.com/3"}))
+            s4 = tool_result(client.call_tool("search", {"query": "q4"}))
+            f3 = tool_result(client.call_tool("fetch", {"url": "https://example.com/3"}))
             assert s4.get("isError", False) is False
             assert f3.get("isError", False) is False
             assert len(upstream.requests) == 5
@@ -177,13 +177,13 @@ def test_050_stdio_search_and_fetch_rate_limits_are_independent_and_unknown_tool
 def test_050_stdio_single_channel_compact_and_lean_tools_list() -> None:
     with FakeUpstream() as upstream, McpStdioClient(upstream.base_url) as client:
         initialization = client.initialize()
-        assert initialization["serverInfo"]["version"] == "0.7.0"
+        assert initialization["serverInfo"]["version"] == "0.8.0"
 
         tools = client.list_tools()
         assert [tool["name"] for tool in tools] == [
-            "deepseek_search",
-            "deepseek_fetch",
-            "deepseek_image_search",
+            "search",
+            "fetch",
+            "image_search",
         ]
         by_name = {tool["name"]: tool for tool in tools}
 
@@ -201,7 +201,7 @@ def test_050_stdio_single_channel_compact_and_lean_tools_list() -> None:
         )
 
         # Item (5): property-level guidance on image.url and image.base64.
-        img_input_schema = by_name["deepseek_image_search"]["inputSchema"]
+        img_input_schema = by_name["image_search"]["inputSchema"]
         image_field = img_input_schema["properties"]["image"]
         if "properties" in image_field:
             image_props = image_field["properties"]
@@ -224,7 +224,7 @@ def test_050_stdio_single_channel_compact_and_lean_tools_list() -> None:
         # Local file path rejected with clear message and zero path echo.
         for local_path in ("/tmp/secret_photo.png", "C:/secret/photo.jpg", "file:///etc/passwd"):
             bad = client.call_tool(
-                "deepseek_image_search",
+                "image_search",
                 {"type": "image_to_image", "image": {"url": local_path}},
             )
             bad_res = tool_result(bad)
@@ -246,7 +246,7 @@ def test_050_stdio_single_channel_compact_and_lean_tools_list() -> None:
             StubReply(200, FETCH_PAYLOAD),
         )
 
-        r_search = client.call_tool("deepseek_search", {"query": "compact test"})
+        r_search = client.call_tool("search", {"query": "compact test"})
         res_search = tool_result(r_search)
         assert res_search.get("isError", False) is False
         assert "structuredContent" not in res_search
@@ -254,7 +254,7 @@ def test_050_stdio_single_channel_compact_and_lean_tools_list() -> None:
         assert "concise summary" in tool_text(r_search)
 
         r_img_default = client.call_tool(
-            "deepseek_image_search", {"type": "text_to_image", "query": "cat"}
+            "image_search", {"type": "text_to_image", "query": "cat"}
         )
         res_img_default = tool_result(r_img_default)
         assert res_img_default.get("isError", False) is False
@@ -265,7 +265,7 @@ def test_050_stdio_single_channel_compact_and_lean_tools_list() -> None:
         assert "origin.jpg" not in img_default_text
 
         r_img_all = client.call_tool(
-            "deepseek_image_search",
+            "image_search",
             {"type": "text_to_image", "query": "cat", "include_all_image_links": True},
         )
         res_img_all = tool_result(r_img_all)
@@ -276,7 +276,7 @@ def test_050_stdio_single_channel_compact_and_lean_tools_list() -> None:
         assert "thumb.jpg" in img_all_text
         assert "origin.jpg" in img_all_text
 
-        r_fetch = client.call_tool("deepseek_fetch", {"url": "https://example.com/page"})
+        r_fetch = client.call_tool("fetch", {"url": "https://example.com/page"})
         res_fetch = tool_result(r_fetch)
         assert res_fetch.get("isError", False) is False
         assert "structuredContent" not in res_fetch
@@ -284,14 +284,14 @@ def test_050_stdio_single_channel_compact_and_lean_tools_list() -> None:
 
         # All 3 tools in raw mode return identical full JSON in content + structuredContent.
         r_search_raw = client.call_tool(
-            "deepseek_search", {"query": "raw test", "response_format": "raw"}
+            "search", {"query": "raw test", "response_format": "raw"}
         )
         res_search_raw = tool_result(r_search_raw)
         assert res_search_raw["structuredContent"] == SEARCH_PAYLOAD
         assert json.loads(tool_text(r_search_raw)) == SEARCH_PAYLOAD
 
         r_img_raw = client.call_tool(
-            "deepseek_image_search",
+            "image_search",
             {"type": "text_to_image", "query": "cat", "response_format": "raw"},
         )
         res_img_raw = tool_result(r_img_raw)
@@ -299,7 +299,7 @@ def test_050_stdio_single_channel_compact_and_lean_tools_list() -> None:
         assert json.loads(tool_text(r_img_raw)) == IMAGE_PAYLOAD
 
         r_fetch_raw = client.call_tool(
-            "deepseek_fetch", {"url": "https://example.com/page", "response_format": "raw"}
+            "fetch", {"url": "https://example.com/page", "response_format": "raw"}
         )
         res_fetch_raw = tool_result(r_fetch_raw)
         assert res_fetch_raw["structuredContent"] == FETCH_PAYLOAD
@@ -310,7 +310,7 @@ def test_050_readme_is_concise_mit_and_matches_single_channel_contract() -> None
     readme_text = (SRC_ROOT / "README.md").read_text(encoding="utf-8")
     lines = readme_text.splitlines()
     assert len(lines) <= 220, f"README still too verbose: {len(lines)} lines"
-    assert "0.7.0" in readme_text
+    assert "0.8.0" in readme_text
     assert "MITNC" not in readme_text
     assert "MIT" in readme_text
     assert "weigu77" in readme_text

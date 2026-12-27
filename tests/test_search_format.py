@@ -7,7 +7,7 @@ import pytest
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import ToolResult
 
-from deepseek_scout_mcp import server
+from mcp_deepseek_search import server
 from test_server_unit import install_post, make_response
 
 
@@ -45,7 +45,7 @@ def response(*items: dict[str, Any]) -> dict[str, Any]:
 def invoke(**arguments: Any) -> Any:
     options: dict[str, Any] = {"query": "example"}
     options.update(arguments)
-    return asyncio.run(server.deepseek_search(**options))
+    return asyncio.run(server.search(**options))
 
 
 def assert_compact(result: Any) -> ToolResult:
