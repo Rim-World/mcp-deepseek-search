@@ -51,9 +51,18 @@ If you do not use `uv`, run `pip install -e .` inside your Python environment in
 
 ### 2. Configure Your MCP Client
 
-Add an entry to `mcpServers` in Claude Code, Antigravity, Cursor, or another `stdio` MCP client.
+Step 1 installs a local CLI binary. Agents do not auto-discover it; add it to each client's config file:
 
-If you installed the `mcp-deepseek-search` command from a Release (`pip install` or `uv tool install`):
+| Client | Global Config File | Format & Notes |
+| --- | --- | --- |
+| Claude Code | `~/.claude.json` | JSON below (or `claude mcp`); trust a new folder first before stdio MCP starts |
+| Antigravity | `~/.gemini/config/mcp_config.json` | JSON below (or `agy mcp`) |
+| Cursor | `~/.cursor/mcp.json` | JSON below (also supports project-level `.cursor/mcp.json`) |
+| Codex | `~/.codex/config.toml` | TOML below (or `codex mcp add`) |
+
+**JSON Config (Claude Code / Antigravity / Cursor)**
+
+If you installed `mcp-deepseek-search` from a Release:
 
 ```json
 {
@@ -89,7 +98,15 @@ If you run from a cloned repository with `uv` (or set `command` to your venv Pyt
 }
 ```
 
-> Note: In Claude Code, you must trust a new workspace folder first before local `stdio` MCP servers start.
+**TOML Config (Codex `~/.codex/config.toml`)**
+
+```toml
+[mcp_servers.deepseek]
+command = "mcp-deepseek-search"
+
+[mcp_servers.deepseek.env]
+DEEPSEEK_API_KEY = "<YOUR_DEEPSEEK_API_KEY>"
+```
 
 ## Tools
 

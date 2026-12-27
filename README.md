@@ -51,9 +51,18 @@ uv sync
 
 ### 2. 配置到 MCP 客户端
 
-在 Claude Code、Antigravity、Cursor 或其他支持 `stdio` 的客户端的 `mcpServers` 中添加配置。
+第 1 步装好的是本地命令行程序，各 Agent 不会自动发现，需分别写入所使用客户端的配置文件：
 
-如果通过 Release 安装了全局命令（`pip install` 或 `uv tool install`）：
+| 客户端 | 全局配置文件 | 格式与说明 |
+| --- | --- | --- |
+| Claude Code | `~/.claude.json` | 下方 JSON（也可用 `claude mcp` 命令）；新目录首次使用需先信任工作区 |
+| Antigravity | `~/.gemini/config/mcp_config.json` | 下方 JSON（也可用 `agy mcp` 命令） |
+| Cursor | `~/.cursor/mcp.json` | 下方 JSON（也支持项目级 `.cursor/mcp.json`） |
+| Codex | `~/.codex/config.toml` | 下方 TOML（也可用 `codex mcp add` 命令） |
+
+**JSON 配置（Claude Code / Antigravity / Cursor 等）**
+
+通过 Release 安装全局命令后：
 
 ```json
 {
@@ -68,7 +77,7 @@ uv sync
 }
 ```
 
-如果从源码目录使用 `uv` 启动（也可把 `command` 改为虚拟环境 Python 路径、`args` 改为 `["-m", "mcp_deepseek_search"]`）：
+从源码目录使用 `uv` 启动（也可把 `command` 改为虚拟环境 Python 路径、`args` 改为 `["-m", "mcp_deepseek_search"]`）：
 
 ```json
 {
@@ -89,7 +98,15 @@ uv sync
 }
 ```
 
-> 提示：在 Claude Code 中首次进入新文件夹时，需先信任该工作区，本地 `stdio` MCP 才会启动。
+**TOML 配置（Codex `~/.codex/config.toml`）**
+
+```toml
+[mcp_servers.deepseek]
+command = "mcp-deepseek-search"
+
+[mcp_servers.deepseek.env]
+DEEPSEEK_API_KEY = "<YOUR_DEEPSEEK_API_KEY>"
+```
 
 ## 工具说明
 
