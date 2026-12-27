@@ -15,9 +15,9 @@
 - **省上下文**：默认 `compact` 模式只给模型返回精简 Markdown（搜索默认 10 条且单条摘要限 800 字符；搜图每条默认只留 1 个主图片链接；抓取默认上限 200,000 字符且支持分页续读），需要原始完整数据时传 `response_format="raw"` 即可。
 - **极简调用**：服务端暴露三个简短工具名 `search`、`fetch`、`image_search` 并附带简明说明。客户端通常会自动加上配置的服务名前缀（例如服务名设为 `deepseek` 时，在 Claude Code 与 DSH 中会显示为 `mcp__deepseek__search` 等）。
 - **防误操作**：进程内按官方配额限速（Search 100 QPS、Fetch 25 QPS，最多 8 个并发），并带有总超时、响应体积上限与有限重试，避免异常循环消耗余额。
-- **官方接口**：仅请求 `https://api.deepseek.com` 的 `/v1/tools/search` 与 `/v1/tools/fetch`，无缓存、无数据库，不下载图片、不读取本机文件。
-- **完善测试**：本项目在DSH、ClaudeCode、Antigravity中都经过全面测试，修复了上游的大量低级错误和设计问题，search和fetch的设计与结果经测试与DSH官方实现对齐。
-- **功能完善**：支持deepseek官方于2026年12月25日推出的最新Search API图片检索功能，包括以图搜图和以文搜图。
+- **数据安全**：仅请求 `https://api.deepseek.com` 的 `/v1/tools/search` 与 `/v1/tools/fetch`，无缓存、无数据库，不下载图片、不读取本机文件。
+- **测试完备**：本项目在DSH、ClaudeCode、Antigravity中都经过全面测试，修复了上游的大量低级错误和设计问题，search和fetch的设计与结果经测试与DSH官方实现对齐。
+- **功能全面**：支持deepseek官方于2026年12月25日推出的最新Search API图片检索功能，包括以图搜图和以文搜图。
 
 ## 快速开始
 
