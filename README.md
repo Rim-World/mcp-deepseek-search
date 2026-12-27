@@ -4,26 +4,42 @@
 ![License](https://img.shields.io/badge/license-MIT-green)
 ![MCP](https://img.shields.io/badge/MCP-stdio-2f6feb)
 
-English | [简体中文](README.zh.md)
+简体中文 | [English](README.en.md)
 
-This project wraps the official [DeepSeek Web Search, Fetch, and Image Search APIs](https://api-docs.deepseek.com/zh-cn/guides/search) into a local `stdio` MCP server. MCP clients such as Claude Code, Antigravity, Cursor, and DeepSeek Harness can search the web, read webpages, and search images directly.
+把 [DeepSeek 官方网页搜索、网页抓取与图片搜索 API](https://api-docs.deepseek.com/zh-cn/guides/search) 封装为本地 `stdio` MCP 服务，让 Claude Code、Antigravity、Cursor、DeepSeek Harness 等 MCP 客户端直接联网查资料、读网页和找图。
 
-The server runs locally with only a `DEEPSEEK_API_KEY`. You do not need a hosted proxy or an open local port. Current version **0.8.0**, licensed under MIT.
+纯本地运行，只需要一个 `DEEPSEEK_API_KEY`，无需搭建中间托管服务或开放本地端口。当前版本 **0.8.0**，MIT 开源。
 
-## Why Use This Project
+## 为什么用这个项目
 
-- **Low context usage**: Default `compact` mode returns concise Markdown. Web search defaults to 10 results with 800-character summaries, image search shows 1 primary image link per source, and fetch caps page text at 200,000 characters with pagination. Pass `response_format="raw"` when you need the full upstream JSON.
-- **Simple tool names**: The server exposes three short tools (`search`, `fetch`, and `image_search`) with concise descriptions. MCP hosts usually add the configured server name as a prefix (for example, `mcp__deepseek__search` in Claude Code and DSH when the server name is `deepseek`).
-- **Quota protection**: In-process rate limits match official endpoint quotas (Search 100 QPS, Fetch 25 QPS, max 8 concurrent requests). Timeouts, a 16 MiB response cap, and bounded retries prevent runaway loops from draining your balance.
-- **Direct official API calls**: The server calls only `/v1/tools/search` and `/v1/tools/fetch` on `https://api.deepseek.com`. It keeps no cache or database, does not download images, and never reads local files.
-- **Thoroughly tested**: Tested across DSH, Claude Code, and Antigravity. It fixes upstream bugs and design defects, and aligns `search` and `fetch` behavior and output with the official DSH implementation.
-- **Full image search support**: Supports DeepSeek's Search API image retrieval launched on 2026-12-25, including both `text_to_image` and `image_to_image`.
+- **省上下文**：默认 `compact` 模式只给模型返回精简 Markdown（搜索默认 10 条且单条摘要限 800 字符；搜图每条默认只留 1 个主图片链接；抓取默认上限 200,000 字符且支持分页续读），需要原始完整数据时传 `response_format="raw"` 即可。
+- **极简调用**：服务端暴露三个简短工具名 `search`、`fetch`、`image_search` 并附带简明说明。客户端通常会自动加上配置的服务名前缀（例如服务名设为 `deepseek` 时，在 Claude Code 与 DSH 中会显示为 `mcp__deepseek__search` 等）。
+- **防误操作**：进程内按官方配额限速（Search 100 QPS、Fetch 25 QPS，最多 8 个并发），并带有总超时、响应体积上限与有限重试，避免异常循环消耗余额。
+- **官方接口**：仅请求 `https://api.deepseek.com` 的 `/v1/tools/search` 与 `/v1/tools/fetch`，无缓存、无数据库，不下载图片、不读取本机文件。
+- **完善测试**：本项目在DSH、ClaudeCode、Antigravity中都经过全面测试，修复了上游的大量低级错误和设计问题，search和fetch的设计与结果经测试与DSH官方实现对齐。
+- **功能完善**：支持deepseek官方于2026年12月25日推出的最新Search API图片检索功能，包括以图搜图和以文搜图。
 
-## Quick Start
+## 快速开始
 
-Requires Python 3.12 or newer and a `DEEPSEEK_API_KEY` from the [DeepSeek Platform](https://platform.deepseek.com/api_keys).
+需要 Python 3.12 及以上版本，以及在 [DeepSeek 开放平台](https://platform.deepseek.com/api_keys) 申请的 `DEEPSEEK_API_KEY`。
 
-### 1. Clone and Install
+### 1. 下载并安装
+
+**方式 A：从 GitHub Releases 下载安装包（无需安装 Git）**
+
+在 [Releases 页面](https://github.com/Rim-World/mcp-deepseek-search/releases/latest) 下载 `mcp_deepseek_search-0.8.0-py3-none-any.whl`，然后安装到本机 Python 环境（二选一）：
+
+```bash
+# 使用 pip 安装（可装入任意虚拟环境）
+pip install mcp_deepseek_search-0.8.0-py3-none-any.whl
+
+# 或使用 uv 安装为独立全局命令
+uv tool install mcp_deepseek_search-0.8.0-py3-none-any.whl
+```
+
+> 说明：`.whl` 是 Python 安装包，不能双击直接运行；安装完成后按下方第 2 步配置到 MCP 客户端即可。
+
+**方式 B：从源码安装（适合开发者或自行修改）**
 
 ```bash
 git clone https://github.com/Rim-World/mcp-deepseek-search
@@ -31,15 +47,28 @@ cd mcp-deepseek-search
 uv sync
 ```
 
-If you do not use `uv`, install it into your Python environment directly:
+如果不使用 `uv`，也可以用 `pip install -e .` 安装到现有 Python 环境。
 
-```bash
-pip install -e .
+### 2. 配置到 MCP 客户端
+
+在 Claude Code、Antigravity、Cursor 或其他支持 `stdio` 的客户端的 `mcpServers` 中添加配置。
+
+如果通过 Release 安装了全局命令（`pip install` 或 `uv tool install`）：
+
+```json
+{
+  "mcpServers": {
+    "deepseek": {
+      "command": "mcp-deepseek-search",
+      "env": {
+        "DEEPSEEK_API_KEY": "<YOUR_DEEPSEEK_API_KEY>"
+      }
+    }
+  }
+}
 ```
 
-### 2. Configure Your MCP Client
-
-Add this entry to `mcpServers` in Claude Code, Antigravity, Cursor, or another `stdio` MCP client:
+如果从源码目录使用 `uv` 启动（也可把 `command` 改为虚拟环境 Python 路径、`args` 改为 `["-m", "mcp_deepseek_search"]`）：
 
 ```json
 {
@@ -60,104 +89,88 @@ Add this entry to `mcpServers` in Claude Code, Antigravity, Cursor, or another `
 }
 ```
 
-You can also launch the server directly with your virtual environment's Python executable:
+> 提示：在 Claude Code 中首次进入新文件夹时，需先信任该工作区，本地 `stdio` MCP 才会启动。
 
-```json
-{
-  "mcpServers": {
-    "deepseek": {
-      "command": "<PATH_TO_VENV_PYTHON>",
-      "args": ["-m", "mcp_deepseek_search"],
-      "env": {
-        "DEEPSEEK_API_KEY": "<YOUR_DEEPSEEK_API_KEY>"
-      }
-    }
-  }
-}
-```
+## 工具说明
 
-> Note: In Claude Code, you must trust a new workspace folder first before local `stdio` MCP servers start.
+三个工具都支持 `response_format` 参数：默认 `"compact"` 返回精简 Markdown，`"raw"` 返回完整的上游 JSON。
 
-## Tools
+### 1. `search` — 网页搜索
 
-All three tools accept `response_format`: `"compact"` (default) returns bounded Markdown, and `"raw"` returns the complete upstream JSON.
+按关键词搜索网页，默认返回来源链接、限长摘要（最多 800 字符）与发布日期；`raw` 模式可开启 `need_content=true` 获取网页正文并拉取最多 50 条结果。
 
-### 1. `search` — Web Search
-
-Searches the web by query. Default output includes source links, summaries up to 800 characters, and publication dates. In `raw` mode, set `need_content=true` to include page content and request up to 50 results.
-
-| Parameter | Type | Required | Default | Description |
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `query` | string | Yes | — | Search query (1 to 10,000 characters; supports operators below) |
-| `count` | integer | No | `10` | Result count (1 to 10 in `compact`, 1 to 50 in `raw`) |
-| `ori_question` | string \| null | No | `null` | Original user question to help upstream understand intent |
-| `localization` | string | No | `""` | Optional IPv4/IPv6 address for localized search; omit if unknown |
-| `need_content` | boolean | No | `false` | Return full page content (`raw` mode only) |
-| `response_format` | string | No | `"compact"` | `"compact"` or `"raw"` |
+| `query` | string | 是 | — | 搜索词（1 至 10,000 字符，支持下方搜索语法） |
+| `count` | integer | 否 | `10` | 返回条数；`compact` 为 1 至 10，`raw` 为 1 至 50 |
+| `ori_question` | string \| null | 否 | `null` | 用户原始问题，帮助上游理解搜索意图 |
+| `localization` | string | 否 | `""` | 可选 IPv4/IPv6 地址，用于本地化搜索；不清楚时留空 |
+| `need_content` | boolean | 否 | `false` | 是否返回网页正文（仅 `raw` 模式有效） |
+| `response_format` | string | 否 | `"compact"` | `"compact"` 或 `"raw"` |
 
-`query` supports these search operators, which can be combined:
+`query` 支持组合使用以下搜索语法：
 
-| Operator | Example | Effect |
+| 语法 | 示例 | 作用 |
 | --- | --- | --- |
-| `site:` / `-site:` | `DeepSeek site:github.com -site:example.com` | Include or exclude domains (join multiple sites with `OR`) |
-| `-` / `-"..."` | `DeepSeek -ads -"release notes"` | Exclude a keyword or exact phrase |
-| `"..."` | `DeepSeek "exact phrase"` | Match an exact phrase |
-| `lang:` | `DeepSeek lang:en,zh` | Filter by language |
-| `after:` / `before:` | `DeepSeek after:2025-01-01 before:2026-06-01` | Filter by publication date range |
+| `site:` / `-site:` | `DeepSeek site:github.com -site:example.com` | 限定或排除站点（多个站点可用 `OR`） |
+| `-` / `-"..."` | `DeepSeek -广告 -"release notes"` | 排除关键词或短语 |
+| `"..."` | `DeepSeek "精确短语"` | 精确匹配短语 |
+| `lang:` | `DeepSeek lang:zh,en` | 限定语言 |
+| `after:` / `before:` | `DeepSeek after:2025-01-01 before:2026-06-01` | 限定发布日期范围 |
 
-### 2. `fetch` — Webpage Fetch
+### 2. `fetch` — 网页抓取
 
-Fetches a single public HTTP/HTTPS webpage as Markdown. `max_length` counts page body characters only; headers, title, and pagination notices do not count against the budget.
+把单个公开 HTTP/HTTPS 网页转为 Markdown 正文。`max_length` 只计算正文字符数，页头、标题与分页提示不占预算。
 
-| Parameter | Type | Required | Default | Description |
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `url` | string | Yes | — | Public HTTP/HTTPS URL (up to 8,192 characters) |
-| `max_length` | integer | No | `200000` | Max body characters in `compact` mode (1 to 1,000,000) |
-| `start_index` | integer | No | `0` | Starting character offset in `compact` mode (0 to 16,777,216) |
-| `response_format` | string | No | `"compact"` | `"compact"` or `"raw"` |
+| `url` | string | 是 | — | 公开 HTTP/HTTPS 网页地址（最多 8,192 字符） |
+| `max_length` | integer | 否 | `200000` | `compact` 正文字符上限（1 至 1,000,000） |
+| `start_index` | integer | 否 | `0` | `compact` 正文起始字符偏移（0 至 16,777,216），超长时按提示续读 |
+| `response_format` | string | 否 | `"compact"` | `"compact"` 或 `"raw"` |
 
-Note: This server does not cache pages. Each paginated `start_index` call triggers a new DeepSeek Fetch request. The default `200000` budget reads most long pages in one call, so avoid lowering it unnecessarily.
+注意：服务本身不缓存网页，每次用 `start_index` 分页续读都会重新向 DeepSeek 请求一次。默认 `200000` 足以一次读完绝大多数长文，不必刻意调小预算。
 
-### 3. `image_search` — Image Search
+### 3. `image_search` — 图片搜索
 
-Supports `text_to_image` and `image_to_image` search. It returns source page URLs and temporary image links (valid for 7 days). It does not download images locally or return image content blocks.
+支持以文搜图（`text_to_image`）和以图搜图（`image_to_image`）。返回的是图片来源页与临时图片链接（7 天后过期），不下载本地图片，也不返回图片像素块。
 
-| Parameter | Type | Required | Default | Description |
+| 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `type` | string | Yes | — | `"text_to_image"` or `"image_to_image"` |
-| `query` | string \| null | Conditional | `null` | Query text (required for `text_to_image`, optional for `image_to_image`) |
-| `image` | object \| null | Conditional | `null` | Required for `image_to_image`; contains `url`, `base64`, and `region` |
-| `count` | integer | No | `10` | Result count (1 to 10 in `compact`, 1 to 50 in `raw`) |
-| `ori_question` | string \| null | No | `null` | Original user question |
-| `localization` | string | No | `""` | Optional IPv4/IPv6 address; omit if unknown |
-| `need_content` | boolean | No | `false` | Return text/image content array (`raw` mode only) |
-| `response_format` | string | No | `"compact"` | `"compact"` or `"raw"` |
-| `include_all_image_links` | boolean | No | `false` | Default shows 1 primary image link per source; set `true` to list all links |
+| `type` | string | 是 | — | `"text_to_image"` 或 `"image_to_image"` |
+| `query` | string \| null | 条件必填 | `null` | 搜索词；以文搜图必填，以图搜图可选 |
+| `image` | object \| null | 条件必填 | `null` | 以图搜图必填，含 `url`、`base64`、`region` |
+| `count` | integer | 否 | `10` | 返回条数；`compact` 为 1 至 10，`raw` 为 1 至 50 |
+| `ori_question` | string \| null | 否 | `null` | 用户原始问题 |
+| `localization` | string | 否 | `""` | 可选 IPv4/IPv6 地址，不清楚时留空 |
+| `need_content` | boolean | 否 | `false` | 是否返回图文正文数组（仅 `raw` 模式有效） |
+| `response_format` | string | 否 | `"compact"` | `"compact"` 或 `"raw"` |
+| `include_all_image_links` | boolean | 否 | `false` | 默认每源只显示 1 个主图片链接；设为 `true` 时列出全部可用链接 |
 
-`image` object fields (provide either `url` or `base64`, not both):
+`image` 参数说明（`url` 与 `base64` 二选一）：
 
-- `url`: Public HTTP/HTTPS image URL (preferred in chat; local file paths are not supported).
-- `base64`: Pure standard Base64 image string (decoded size <= 32 MiB, no `data:` prefix; intended for scripts or host encoders, not manual chat encoding).
-- `region`: Optional normalized crop box `{x_min, y_min, x_max, y_max}` in `[0, 1]`.
+- `url`：公开可访问的 HTTP/HTTPS 图片链接（聊天对话中优先使用；不支持传本机文件路径）。
+- `base64`：纯标准 Base64 图片字符串（解码不超过 32 MiB，不含 `data:` 前缀；适合程序或宿主代为编码，不适合让聊天模型手工拼写）。
+- `region`：可选相对裁剪框 `{x_min, y_min, x_max, y_max}`（范围 0 至 1）。
 
-## Pricing, Rate Limits, and Troubleshooting
+## 费用、限速与报错排查
 
-- **Official pricing**: Search (text and image) and Fetch cost **5 CNY per 1,000 requests**. Only HTTP `200` responses with valid content are billed, regardless of `count` (see [official docs](https://api-docs.deepseek.com/zh-cn/guides/search)).
-- **Rate limits and timeouts**: Single-process limits are **100 QPS** for Search, **25 QPS** for Fetch, and max 8 in-flight requests. Connect timeout is 10 s, read timeout is 60 s, total call deadline is 120 s, and max response size is 16 MiB.
-- **Error handling**: Validation errors, missing keys, and upstream failures return MCP tool errors (`isError=true`) without exposing API keys or user input values.
+- **官方计费**：Search（文本与图片同价）与 Fetch 均为 **5 元 / 1,000 次**，仅对 HTTP `200` 且返回有效内容的请求计费，与 `count` 无关（以[官方文档](https://api-docs.deepseek.com/zh-cn/guides/search)为准）。
+- **限速与超时**：单进程内 Search 限 **100 QPS**、Fetch 限 **25 QPS**、最多 8 个在途请求；连接超时 10 秒、读取超时 60 秒、单次调用总时限 120 秒、响应体上限 16 MiB。
+- **常见错误码**：参数校验失败、缺 Key 或上游异常都会直接返回工具错误（`isError=true`），不暴露 API Key 或用户输入值。
 
-| Status Code | Common Cause |
+| 状态码 | 常见原因 |
 | --- | --- |
-| `400` | Invalid arguments, or unreachable/unsupported query image in `image_to_image` |
-| `401` | `DEEPSEEK_API_KEY` is missing or invalid |
-| `402` | Insufficient DeepSeek account balance |
-| `403` | Fetch request rejected by upstream safety policy |
-| `404` | Fetch found no usable page content (for example, blocked site or non-webpage) |
-| `408` / `429` / `5xx` | Timeout, rate limit, or upstream error; retries automatically up to 3 attempts |
+| `400` | 参数无效，或以图搜图时目标图片无法访问、格式不支持 |
+| `401` | `DEEPSEEK_API_KEY` 未配置或无效 |
+| `402` | DeepSeek 账号余额不足 |
+| `403` | Fetch 请求被上游安全策略拒绝 |
+| `404` | Fetch 未获取到有效正文（例如目标站拦截或非网页内容） |
+| `408` / `429` / `5xx` | 超时、触发限速或服务端波动；自动按规则最多尝试 3 次 |
 
-## Local Development and Testing
+## 本地开发与测试
 
-Tests use a local loopback mock upstream. They never call the real DeepSeek API and incur no cost:
+测试使用本机回环模拟上游，不调用真实 DeepSeek API，不产生费用：
 
 ```bash
 uv sync --locked --group dev
@@ -165,8 +178,8 @@ uv run --no-sync ruff check src tests
 uv run --no-sync pytest -q
 ```
 
-## Links and License
+## 相关链接与许可
 
-- Docs: [DeepSeek Search & Fetch Guide](https://api-docs.deepseek.com/zh-cn/guides/search) · [Search API](https://api-docs.deepseek.com/zh-cn/api/search) · [Fetch API](https://api-docs.deepseek.com/zh-cn/api/fetch) · [MCP Protocol](https://modelcontextprotocol.io)
-- Repositories: [Rim-World/mcp-deepseek-search](https://github.com/Rim-World/mcp-deepseek-search) · [Issues](https://github.com/Rim-World/mcp-deepseek-search/issues) · Upstream [weigu77/deepseek-scout-mcp](https://github.com/weigu77/deepseek-scout-mcp)
-- License: **MIT License**. Maintained as a fork of `weigu77/deepseek-scout-mcp`. The original upstream MIT license is preserved in [`LICENSE`](LICENSE), and additions in this repository are also licensed under MIT.
+- 文档：[DeepSeek 搜索与抓取指南](https://api-docs.deepseek.com/zh-cn/guides/search) · [Search API](https://api-docs.deepseek.com/zh-cn/api/search) · [Fetch API](https://api-docs.deepseek.com/zh-cn/api/fetch) · [MCP 协议](https://modelcontextprotocol.io)
+- 仓库：[Rim-World/mcp-deepseek-search](https://github.com/Rim-World/mcp-deepseek-search) · [Releases](https://github.com/Rim-World/mcp-deepseek-search/releases) · [问题反馈](https://github.com/Rim-World/mcp-deepseek-search/issues) · 上游 [weigu77/deepseek-scout-mcp](https://github.com/weigu77/deepseek-scout-mcp)
+- 许可：本项目采用 **MIT License**。基于 `weigu77/deepseek-scout-mcp` 继续维护，上游原始许可完整保留在 [`LICENSE`](LICENSE)，本仓库新增代码与文档同样按 MIT 协议提供。
